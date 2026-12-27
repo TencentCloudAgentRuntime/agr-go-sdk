@@ -3,10 +3,11 @@
 [English](README.md)
 
 这是腾讯云 Agent Runtime（AGR）的原生 Go SDK。`Client` 是凭证、地域、传输策略和
-一级资源的产品入口。当前版本提供受管理的 `Sandbox` 生命周期和数据面操作、Deployment
-控制面与 HTTP/SSE/WebSocket 连接、稳定的 Tool 管理能力，以及镜像预热任务。
-Preview 预发布版本还提供 Volume、VolumeTemplate、SessionSpace、Session、Event 以及
-Registry/Record/Version 接口、受管理的 Skill 包传输和 Tool 持久卷挂载。
+一级资源的产品入口。当前版本提供受管理的 `Sandbox` 生命周期和数据面操作、基于已有
+域名和 Token 的 `SandboxConnection` 直连数据面能力、Deployment 控制面与
+HTTP/SSE/WebSocket 连接、Tool 管理、镜像预热任务、SessionSpace/Session/Event、
+Registry/Record/Version 与 Skill 包传输，以及 Experimental 阶段的 Volume 和
+VolumeTemplate 管理能力。
 
 这是一个新的 Go module，不是 `ags-go-sdk` 的原地升级版本。现有用户应先阅读
 [从 ags-go-sdk 迁移](MIGRATING_FROM_AGS_GO_SDK-zh.md)。后续一级资源只有在公开服务契约和
@@ -37,8 +38,10 @@ export TENCENTCLOUD_SECRET_KEY=your-secret-key
 export TENCENTCLOUD_TOKEN=your-session-token
 ```
 
-SDK 按需通过控制面取得沙箱实例和 Deployment 访问材料。该材料只在 SDK 内部使用。
-公共 API 不接收或返回该材料，也不会把它写入 URL。
+通过 `Client` 访问时，SDK 按需经控制面获取沙箱实例和 Deployment 访问材料。如果调用方
+已持有运行时主机名和实例 Token（例如来自 AGS `AcquireSandboxInstanceToken` 或 E2B 网关），
+可通过 `NewSandboxConnection` 直接走 HTTPS 访问文件与命令能力，无需云凭证；Token 在
+格式化输出中会被脱敏，且不会写入 URL。
 
 ## 快速开始
 
@@ -166,19 +169,45 @@ WebSocket handle。访问 Token、目标 authority 和 affinity 状态不进入�
 `Client` 的边界有意大于 Sandbox。后续一级资源只有在服务契约、生命周期、错误、测试和
 Cookbook 用户旅程齐备后才会作为同级服务加入；仓库不发布占位服务。
 
-Preview 版本提供 `client.Volumes()` 和 `client.VolumeTemplates()`。一个 Tool mount 只能选择
-`StorageSource`、`ToolVolumeRef` 或 `ToolVolumeTemplateRef` 中的一种来源。`${metadata.session_id}`
-等模板复用键会原样发送。删除 Sandbox 或 Tool 不会隐式删除独立 Volume；Retain 策略产生的
-Volume 也需要显式清理。完整流程见
-[持久卷 Cookbook](examples/cookbook/09_persistent_volume/main.go)。
+## 已有 Token 直连数据面
 
-Preview 版本还提供 `client.SessionSpaces()` 和 `client.Sessions()`。调用方必须使用
-`SessionRef{SpaceID, UserID, SessionID}` 标识 Session，SDK 不补全默认 Space 或 User。
-CustomState、StateDelta、事件 Metadata、Extensions 和函数载荷必须是有界 JSON 对象。
-SDK 不重试 AppendEvent。完整流程见
+如果应用已经持有运行中沙箱的 `envd` 域名和实例 Token（例如调用 AGS
+`AcquireSandboxInstanceToken` 或直接取自 E2B 网关返回的 `envdAccessToken`），可以使用
+`agr.NewSandboxConnection` 直接通过 HTTPS 执行 `Files()` 和 `Commands()`，不查云、不探测、
+不恢复、不续期。通过 `TokenProvider` 可在 Token 轮换后继续复用同一个 `http.Transport` 连接池，
+通过 `HTTPClient` 可注入自定义传输层（例如仅用 `tcp4` 拨号并保留 Host、TLS SNI 和证书校验）：
+
+```go
+conn, err := agr.NewSandboxConnection(agr.SandboxConnectionOptions{
+	Host:          sandboxHost, // 仅主机名或 host:port，不带协议
+	TokenProvider: agr.SandboxTokenProviderFunc(fetchCurrentToken),
+	HTTPClient:    customHTTPClient,
+})
+if err != nil {
+	return err
+}
+defer conn.Close() // 只释放本地流，不修改远端沙箱，也不关闭调用方 Transport
+
+result, err := conn.Commands().Run(ctx, "/bin/sh", agr.CommandOptions{
+	Args: []string{"-c", "echo ok"},
+})
+```
+
+完整示例见 [直连数据面 Cookbook](examples/cookbook/13_direct_connection/main.go)。
+
+`client.Volumes()` 和 `client.VolumeTemplates()` 当前处于 **Experimental** 阶段（对应
+控制面 schema 仍依赖 patch）。一个 Tool mount 只能选择 `StorageSource`、`ToolVolumeRef` 或
+`ToolVolumeTemplateRef` 中的一种来源。`${metadata.session_id}` 等模板复用键会原样发送。
+删除 Sandbox 或 Tool 不会隐式删除独立 Volume；Retain 策略产生的 Volume 也需要显式清理。
+完整流程见 [持久卷 Cookbook](examples/cookbook/09_persistent_volume/main.go)。
+
+`client.SessionSpaces()` 和 `client.Sessions()` 管理 Session 空间、Session 和 Event。
+调用方必须使用 `SessionRef{SpaceID, UserID, SessionID}` 标识 Session，SDK 不补全默认
+Space 或 User。CustomState、StateDelta、事件 Metadata、Extensions 和函数载荷必须是有界
+JSON 对象。SDK 不重试 AppendEvent。完整流程见
 [Session 与 Event Cookbook](examples/cookbook/10_session_events/main.go)。
 
-Preview 版本还提供 `client.Registries()`。Record 必须通过
+`client.Registries()` 管理 Registry 和 Record。Record 必须通过
 `client.Registries().Records(registryID)` 绑定明确的 Registry，不存在隐式默认 Registry。
 Version ID 与 Label 使用互斥选择器。描述符和审计 JSON 会被复制并限制在 1 MiB 内。
 `Preview` 是只读操作，`Sync` 是显式 mutation，SDK 不自动重试。Registry 支持 CUSTOM、
@@ -192,6 +221,7 @@ MCP/A2A/AG-UI 的 MANUAL 或 URL_IMPORT、内联 Skill 文本和 `TAR_PACKAGE`�
 | 范围 | API |
 | --- | --- |
 | Sandbox 控制面 | `Create`、`Connect`、`Get`、偏移量 `List`、游标 `ListPage`/`Iterate`、`Pause`、`Resume`、`WaitFor`、`Update`、`Delete` |
+| 数据面直连 | `NewSandboxConnection`（`Files`、`Commands`、按请求 `SandboxTokenProvider`、自定义 `http.Client`、连接池复用） |
 | 文件 | 流式 `Read`/`Write`、有界 UTF-8 `ReadText`、`Stat`、`Exists`、`List`、`MakeDir`、`Move`、`Remove`、`Watch` |
 | 命令 | `Run`、`Start`、`List`、`Connect`、有界输出、输入和信号 |
 | Code | `Run`、受管理 Context、显式外部 Context 引用、有界回调 |
@@ -201,15 +231,16 @@ MCP/A2A/AG-UI 的 MANUAL 或 URL_IMPORT、内联 Skill 文本和 `TAR_PACKAGE`�
 | 镜像预热 | 按镜像、摘要和镜像仓库类型执行 `Create`、`Get` |
 | Deployment 控制面 | `Create`、`Get`、`List`、`Update`、`WaitFor`、`Delete`、`WaitDeleted` |
 | Deployment 数据面 | 直连受管 HTTP/SSE `Do`、支持 context 的 WebSocket、Token 刷新、affinity |
-| Preview Volume | `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete` |
-| Preview VolumeTemplate | `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete`、Tool reuse-key 挂载 |
-| Preview SessionSpace | `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete` |
-| Preview Session 与 Event | Session `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete`；Event `AppendEvent`、`ListEvents` |
-| Preview Registry | Registry 与 Record CRUD/List、Version 审批和 Label、审计日志、显式 `Preview`/`Sync`、有界 Skill 包上传下载 |
+| SessionSpace | `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete` |
+| Session 与 Event | Session `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete`；Event `AppendEvent`、`ListEvents` |
+| Registry | Registry 与 Record CRUD/List、Version 审批和 Label、审计日志、显式 `Preview`/`Sync`、有界 Skill 包上传下载 |
+| Experimental Volume | `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete` |
+| Experimental VolumeTemplate | `Create`、精确 `Get`、偏移量 `List`、`Update`、`Delete`、Tool reuse-key 挂载 |
 
 ## 生命周期规则
 
-- `Sandbox.Close()` 只释放本地 reader、流和观察任务，不删除远端实例。
+- `Sandbox.Close()` 和 `SandboxConnection.Close()` 只释放本地 reader、流和观察任务，
+  不删除远端实例，也不关闭调用方提供的 HTTP Transport。
 - `Sandbox.Delete(ctx)` 显式停止远端实例，NotFound 按幂等成功处理。
 - Pause 在提交控制面请求前使当前数据面 generation 失效。Resume 获取新的连接材料。旧
   reader、handle、watch、PTY、Code execution 和受管理 Context 不会恢复。
@@ -250,10 +281,10 @@ make verify
 v2 控制面 manifest 固定 CLI revision 和来源 channel，记录有效契约哈希，以及各 Action
 所属资源、成熟度、typed route、请求/响应类型和引用对象闭包。
 
-存在 Preview 能力时，通过 `v0.3.0-preview.1` 一类语义化预发布版本交付。module path 和
-公共资源名称保持不变。SDK 不提供运行时 Preview 开关、环境变量切换、请求级 Channel 或
-Go build tag。上方标注 Preview 的能力只在 Preview 预发布版本中提供，其余能力为 stable。
-Preview 版本只有在契约、公共 API、测试和真实服务证据通过评审后才会发布。
+1.0 之前采用单轨版本发布（`v0.x.y`），不再拆分 `-preview.N` 预发布版本，也不提供运行时
+Preview 开关、环境变量切换、请求级 Channel 或 Go build tag。控制面 schema 仍依赖 patch
+的能力在 GoDoc 中标注为 **Experimental** 并在 `contracts/control-plane.json` 中记录成熟度；
+`v1.0.0` 及以上版本的发布门禁会拒绝未转正的实验性 Action 或字段。
 
 实现边界见 [架构说明](ARCHITECTURE-zh.md)，更多示例见
 [Cookbook](examples/cookbook/README.md)。安全问题请按 [安全策略](SECURITY.md) 报告。

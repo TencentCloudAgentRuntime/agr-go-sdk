@@ -5,11 +5,11 @@
 The native Go SDK for Tencent Cloud Agent Runtime (AGR). `Client` is the
 product-level entry point for credentials, regions, transport policy, and
 first-class resources. The current release provides managed `Sandbox`
-lifecycles and data-plane operations, stable Deployment control and managed
-HTTP/SSE/WebSocket connections, Tool management, and image pre-cache tasks.
-Preview prereleases additionally expose Volume and VolumeTemplate management, persistent Tool
-mounts, SessionSpace/Session/Event control APIs, Registry/Record/Version APIs, and managed Skill
-package transfer.
+lifecycles and data-plane operations, direct HTTPS `SandboxConnection` access
+for existing runtime hosts and tokens, Deployment control and managed
+HTTP/SSE/WebSocket connections, Tool management, image pre-cache tasks,
+SessionSpace/Session/Event control APIs, Registry/Record/Version APIs, managed
+Skill package transfer, and Experimental Volume/VolumeTemplate management.
 
 This is a new Go module, not an in-place release of `ags-go-sdk`. Existing
 users should read [Migrating from ags-go-sdk](MIGRATING_FROM_AGS_GO_SDK.md).
@@ -42,8 +42,10 @@ export TENCENTCLOUD_TOKEN=your-session-token
 ```
 
 The SDK obtains Sandbox instance and Deployment access material through the control plane when
-needed. That material is internal: it is not accepted or returned by the public API and is never
-placed in a URL.
+using `Client`. For callers that already hold a runtime host and instance token (for example from
+AGS `AcquireSandboxInstanceToken` or an E2B gateway), `NewSandboxConnection` accepts them directly
+over HTTPS without Cloud credentials; tokens are redacted from formatted output and never placed
+in a URL.
 
 ## Quick start
 
@@ -175,19 +177,47 @@ remain private; requests cannot select another host. See the complete
 peer services only after their server contract, lifecycle, errors, tests, and cookbook journey
 are available. This repository does not publish placeholder services.
 
-Preview releases provide `client.Volumes()` and `client.VolumeTemplates()`. A Tool mount chooses
-one source: `StorageSource`, `ToolVolumeRef`, or `ToolVolumeTemplateRef`. Template reuse keys,
-including `${metadata.session_id}`, are sent unchanged. Deleting a Sandbox or Tool does not
-implicitly delete a standalone Volume; a retained template-derived Volume also requires explicit
-cleanup. See the [persistent Volume cookbook](examples/cookbook/09_persistent_volume/main.go).
+## Direct runtime access with an existing token
 
-Preview releases also provide `client.SessionSpaces()` and `client.Sessions()`. Every Session is
-identified by `SessionRef{SpaceID, UserID, SessionID}`; the SDK never fills an implicit Space or
-User. JSON state, deltas, event metadata, extensions, and function payloads are validated as
-bounded JSON objects. Event append mutations are not retried. See the
+When an application already holds an `envd` host and instance token (for example from AGS
+`AcquireSandboxInstanceToken` or an E2B gateway `envdAccessToken`), use `agr.NewSandboxConnection`
+to run `Files()` and `Commands()` directly over HTTPS without Cloud credentials, readiness probes,
+resume, or lifetime extension. Supply `TokenProvider` to rotate tokens while reusing the
+underlying `http.Transport` connection pool, and pass `HTTPClient` to customize transport behavior
+(such as IPv4-only `tcp4` dialing while preserving Host, TLS SNI, and certificate verification):
+
+```go
+conn, err := agr.NewSandboxConnection(agr.SandboxConnectionOptions{
+	Host:          sandboxHost, // hostname or host:port, without scheme
+	TokenProvider: agr.SandboxTokenProviderFunc(fetchCurrentToken),
+	HTTPClient:    customHTTPClient,
+})
+if err != nil {
+	return err
+}
+defer conn.Close() // local streams only; never modifies the remote sandbox or closes transport
+
+result, err := conn.Commands().Run(ctx, "/bin/sh", agr.CommandOptions{
+	Args: []string{"-c", "echo ok"},
+})
+```
+
+See the [direct connection cookbook](examples/cookbook/13_direct_connection/main.go).
+
+`client.Volumes()` and `client.VolumeTemplates()` are **Experimental** while their control-plane
+schemas remain patch-backed. A Tool mount chooses one source: `StorageSource`, `ToolVolumeRef`, or
+`ToolVolumeTemplateRef`. Template reuse keys, including `${metadata.session_id}`, are sent
+unchanged. Deleting a Sandbox or Tool does not implicitly delete a standalone Volume; a retained
+template-derived Volume also requires explicit cleanup. See the
+[persistent Volume cookbook](examples/cookbook/09_persistent_volume/main.go).
+
+`client.SessionSpaces()` and `client.Sessions()` manage Session spaces, Sessions, and Events.
+Every Session is identified by `SessionRef{SpaceID, UserID, SessionID}`; the SDK never fills an
+implicit Space or User. JSON state, deltas, event metadata, extensions, and function payloads are
+validated as bounded JSON objects. Event append mutations are not retried. See the
 [Session and Events cookbook](examples/cookbook/10_session_events/main.go).
 
-Preview releases also provide `client.Registries()`. Records are always scoped through
+`client.Registries()` manages Registry resources and Records. Records are always scoped through
 `client.Registries().Records(registryID)`; there is no implicit default Registry. Version IDs and
 labels use an explicit mutually exclusive selector. Descriptor and audit JSON is copied and
 bounded to 1 MiB. `Preview` is read-only, while `Sync` is an explicit mutation and is never
@@ -202,6 +232,7 @@ and [Skill package cookbook](examples/cookbook/12_registry_skill_package/main.go
 | Area | API |
 | --- | --- |
 | Sandbox control | `Create`, `Connect`, `Get`, offset `List`, cursor `ListPage`/`Iterate`, `Pause`, `Resume`, `WaitFor`, `Update`, `Delete` |
+| Direct runtime access | `NewSandboxConnection` (`Files`, `Commands`, per-request `SandboxTokenProvider`, custom `http.Client`, pool reuse) |
 | Files | streaming `Read`/`Write`, bounded UTF-8 `ReadText`, `Stat`, `Exists`, `List`, `MakeDir`, `Move`, `Remove`, `Watch` |
 | Commands | `Run`, `Start`, `List`, `Connect`, bounded output, input and signals |
 | Code | `Run`, managed contexts, explicit external context references, bounded callbacks |
@@ -211,16 +242,16 @@ and [Skill package cookbook](examples/cookbook/12_registry_skill_package/main.go
 | Image pre-cache | `Create` and `Get` by image, digest, and registry type |
 | Deployment control | `Create`, `Get`, `List`, `Update`, `WaitFor`, `Delete`, `WaitDeleted` |
 | Deployment data plane | direct managed HTTP/SSE `Do`, context-aware WebSocket, token refresh, affinity |
-| Preview Volume | `Create`, exact `Get`, offset `List`, `Update`, `Delete` |
-| Preview VolumeTemplate | `Create`, exact `Get`, offset `List`, `Update`, `Delete`, Tool reuse-key mounts |
-| Preview SessionSpace | `Create`, exact `Get`, offset `List`, `Update`, `Delete` |
-| Preview Session and Events | Session `Create`, exact `Get`, offset `List`, `Update`, `Delete`; Event `AppendEvent`, `ListEvents` |
-| Preview Registry | Registry and Record CRUD/List, Version decisions and labels, audit logs, explicit `Preview`/`Sync`, bounded Skill package upload/download |
+| SessionSpace | `Create`, exact `Get`, offset `List`, `Update`, `Delete` |
+| Session and Events | Session `Create`, exact `Get`, offset `List`, `Update`, `Delete`; Event `AppendEvent`, `ListEvents` |
+| Registry | Registry and Record CRUD/List, Version decisions and labels, audit logs, explicit `Preview`/`Sync`, bounded Skill package upload/download |
+| Experimental Volume | `Create`, exact `Get`, offset `List`, `Update`, `Delete` |
+| Experimental VolumeTemplate | `Create`, exact `Get`, offset `List`, `Update`, `Delete`, Tool reuse-key mounts |
 
 ## Lifecycle rules
 
-- `Sandbox.Close()` releases local readers, streams, and observations. It does not delete the
-  remote instance.
+- `Sandbox.Close()` and `SandboxConnection.Close()` release local readers, streams, and
+  observations. Neither deletes the remote instance or closes a caller-supplied HTTP transport.
 - `Sandbox.Delete(ctx)` explicitly stops the remote instance and treats NotFound as success.
 - Pause invalidates the current data-plane generation before submitting the control request.
   Resume obtains fresh connection material; old readers, handles, watches, PTYs, executions,
@@ -271,11 +302,11 @@ The v2 control-plane manifest pins the CLI revision and source channel, hashes t
 contract, and records each Action's resource, maturity, typed route, request/response types, and
 referenced object closure.
 
-Preview capabilities, when present, use explicit semantic-version prereleases such as
-`v0.3.0-preview.1`. The module path and public resource names remain unchanged. The SDK has no
-runtime preview switch, environment toggle, request-level channel, or Go build tag. Rows labeled
-Preview are present only in preview prereleases; all other rows are stable. A preview version is
-published only after its contract, public API, tests, and real-service evidence are reviewed.
+Pre-1.0 releases use a single version track (`v0.x.y`) without separate `-preview.N` prereleases
+or runtime feature toggles, environment variables, request headers, or Go build tags. Capabilities
+whose Cloud control-plane schema is still patch-backed are marked **Experimental** in GoDoc and
+tracked in `contracts/control-plane.json`; the release gate rejects `v1.0.0` and later tags until
+all remaining experimental Actions are promoted to the stable base API.
 
 See the [Architecture](ARCHITECTURE.md), [Cookbook](examples/cookbook/README.md),
 [Security Policy](SECURITY.md), and [Contributing Guide](CONTRIBUTING.md).

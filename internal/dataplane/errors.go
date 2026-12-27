@@ -16,6 +16,7 @@ const (
 	ErrorRPC      ErrorKind = "RPC"
 	ErrorHTTP     ErrorKind = "HTTP"
 	ErrorProtocol ErrorKind = "PROTOCOL"
+	ErrorAuth     ErrorKind = "AUTH"
 )
 
 // WireError is the safe error boundary between the wire adapter and the SDK facade.
@@ -61,4 +62,8 @@ func protocolError(reason string) error {
 
 func protocolErrorDetail(reason, detail string) error {
 	return &WireError{Kind: ErrorProtocol, Reason: reason, Detail: detail}
+}
+
+func authError(reason string) error {
+	return &WireError{Kind: ErrorAuth, Reason: reason}
 }

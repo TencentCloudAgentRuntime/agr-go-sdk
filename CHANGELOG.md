@@ -6,6 +6,38 @@ source-incompatible changes.
 
 ## Unreleased
 
+### Added
+
+- Direct HTTPS runtime access via `NewSandboxConnection`, `SandboxConnection`,
+  `SandboxConnectionOptions`, `SandboxTokenProvider`, and `SandboxTokenProviderFunc`
+  for already-running sandboxes with caller-supplied runtime host, static or rotating
+  instance token, and custom `*http.Client` (such as IPv4-only `tcp4` dialing with
+  preserved Host, TLS SNI, and certificate verification). Exposes `Files()` and
+  `Commands()` without Cloud API calls, readiness probes, resume, or lifetime
+  extension, and reuses the underlying HTTP connection pool across token rotations.
+- Cookbook example `examples/cookbook/13_direct_connection` demonstrating IPv4-only
+  direct runtime access and token rotation.
+
+### Changed
+
+- Adopted single-track pre-1.0 versioning (`v0.x.y`) without `-preview.N` prereleases
+  or runtime preview toggles, consolidated the public Go API snapshot into
+  `contracts/public-api.txt`, and kept a `v1.0.0+` release graduation gate for
+  patch-backed `preview` capabilities.
+- Synchronized control-plane contracts to `ags-cli` `2c5ef02f`, promoting all 19
+  Registry Actions, 12 Session/SessionSpace/Event Actions, and `StorageMount`
+  Volume/VolumeTemplate fields to `stable` (50 stable Actions; 8 Experimental
+  Volume/VolumeTemplate Actions remain patch-backed).
+- Propagated non-cancellation caller context values (such as `httptrace.ClientTrace`)
+  across runtime generation operations, and bounded-drained HTTP error/upload and
+  completed `Commands.Run` streams so HTTP/1.1 keep-alive connections return cleanly
+  to the idle pool.
+
+### Fixed
+
+- Skipped `.git` worktree files in `internal/cmd/verifyrepo` so `make verify` runs
+  cleanly inside linked Git worktrees.
+
 ## [v0.2.0-preview.1] - 2026-11-23
 
 Preview prerelease built on the `v0.1.0` stable surface, adding experimental

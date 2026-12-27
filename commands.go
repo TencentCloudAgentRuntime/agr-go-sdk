@@ -148,7 +148,7 @@ func (c *Commands) Start(ctx context.Context, command string, opts StartOptions)
 	}
 	opts.Args = append([]string(nil), opts.Args...)
 	opts.Env = cloneStringMap(opts.Env)
-	plane, err := c.sandbox.dataPlane("Commands.Start")
+	plane, err := c.source.dataPlane("Commands.Start")
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func (c *Commands) Connect(ctx context.Context, pid uint32, opts ConnectCommandO
 	if err := validateUser(opts.User, "Commands.Connect"); err != nil {
 		return nil, err
 	}
-	plane, err := c.sandbox.dataPlane("Commands.Connect")
+	plane, err := c.source.dataPlane("Commands.Connect")
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func (c *Commands) List(ctx context.Context, options ...CommandListOptions) ([]P
 	if err := validateUser(opts.User, "Commands.List"); err != nil {
 		return nil, err
 	}
-	plane, err := c.sandbox.dataPlane("Commands.List")
+	plane, err := c.source.dataPlane("Commands.List")
 	if err != nil {
 		return nil, err
 	}

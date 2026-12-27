@@ -1,29 +1,18 @@
 {
   "schema_version": 2,
   "source_repository": "https://github.com/TencentCloudAgentRuntime/ags-cli",
-  "source_revision": "c8ca7d347f667266b44419c62272dcf31fb2febe",
+  "source_revision": "2c5ef02f41a6dc4ad80fad501d5c0603e64d4a75",
   "source_channel": "preview",
   "api_version": "20250920",
   "source_path": "api/ags/v20250920",
-  "source_schema_sha256": "d09e09e9a53ef59521c36f7c3cd5eeb78ce4aef64b0832ba4862abe82a183744",
-  "source_patch_sha256": "56544a0b5b4a14c59a1caedfc74d9486358fd42e6868d95f15e2a33b4ed09ef0",
-  "source_effective_sha256": "32519794cc2df4c7515f1fd223515735135480dedb4408cd8fe9669e911bab88",
-  "sdk_effective_sha256": "a47a1b47a02a0759a5e5d83de7fb9a37eac6d83002e490219a665bea7b5113d8",
+  "source_schema_sha256": "e248b44ad781c7c95e3532612fe6784a68cd06558f9f711134e0b8ef7ccf998e",
+  "source_patch_sha256": "d2dc7e086251216c2fc2d7925705945c179911bc359dbe0eb130a9ca1359e4fd",
+  "source_effective_sha256": "9faa522cfb1075be889ee490370dc6ecf6b5cf2d39a40f82097061d3e0edcaa9",
+  "sdk_effective_sha256": "96aeca05d4d2be0a3f643f6679c1800297b72df5cc4c77fee73ad6989b298262",
   "sdk_effective_actions": 58,
-  "sdk_effective_objects": 178,
+  "sdk_effective_objects": 188,
   "field_maturity_default": "stable",
-  "preview_fields": [
-    {
-      "object": "StorageMount",
-      "field": "Volume",
-      "maturity": "preview"
-    },
-    {
-      "object": "StorageMount",
-      "field": "VolumeTemplate",
-      "maturity": "preview"
-    }
-  ],
+  "preview_fields": [],
   "actions": [
     {
       "name": "AcquireDeploymentToken",
@@ -52,7 +41,7 @@
     {
       "name": "AppendEvent",
       "resource": "session_event",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "AppendEventRequest",
       "response": "AppendEventResponse",
@@ -62,7 +51,6 @@
         "EventActionsInfo",
         "EventContentInfo",
         "EventInfo",
-        "EventInput",
         "EventPartInfo",
         "InlineDataInfo"
       ]
@@ -70,7 +58,7 @@
     {
       "name": "ApproveRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "ApproveRegistryRecordRequest",
       "response": "ApproveRegistryRecordResponse",
@@ -78,13 +66,15 @@
         "ApproveRegistryRecordRequest",
         "ApproveRegistryRecordResponse",
         "CloudRecordVersion",
-        "CloudVersionApprovalAction"
+        "CloudVersionApprovalAction",
+        "HarnessVersionReference",
+        "MetadataEntry"
       ]
     },
     {
       "name": "CancelRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "CancelRegistryRecordRequest",
       "response": "CancelRegistryRecordResponse",
@@ -92,7 +82,9 @@
         "CancelRegistryRecordRequest",
         "CancelRegistryRecordResponse",
         "CloudRecordVersion",
-        "CloudVersionApprovalAction"
+        "CloudVersionApprovalAction",
+        "HarnessVersionReference",
+        "MetadataEntry"
       ]
     },
     {
@@ -121,13 +113,15 @@
       "response": "CreatePreCacheImageTaskResponse",
       "objects": [
         "CreatePreCacheImageTaskRequest",
-        "CreatePreCacheImageTaskResponse"
+        "CreatePreCacheImageTaskResponse",
+        "ImageRegistryConfig",
+        "ImageRegistryNetworkConfig"
       ]
     },
     {
       "name": "CreateRegistry",
       "resource": "registry",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "CreateRegistryRequest",
       "response": "CreateRegistryResponse",
@@ -141,19 +135,22 @@
     {
       "name": "CreateRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "CreateRegistryRecordRequest",
       "response": "CreateRegistryRecordResponse",
       "objects": [
         "CloudAgentSourceInput",
+        "CloudFileSourceInput",
         "CloudMCPSourceInput",
         "CloudRecord",
         "CloudRecordVersion",
         "CloudSkillSourceInput",
         "CloudVersionApprovalAction",
         "CreateRegistryRecordRequest",
-        "CreateRegistryRecordResponse"
+        "CreateRegistryRecordResponse",
+        "HarnessVersionReference",
+        "MetadataEntry"
       ]
     },
     {
@@ -166,6 +163,7 @@
       "objects": [
         "AgentBucketStorageSource",
         "CLSConfig",
+        "Capabilities",
         "CfsStorageSource",
         "ComputerConfiguration",
         "CosStorageSource",
@@ -176,13 +174,18 @@
         "EnvVar",
         "HttpGetAction",
         "ImageStorageSource",
+        "InitScript",
+        "LivenessProbeConfiguration",
         "LogConfiguration",
         "LogSources",
         "NetworkConfiguration",
         "OSWorldConfiguration",
         "PortConfiguration",
         "ProbeConfiguration",
+        "Resolution",
         "ResourceConfiguration",
+        "RestartConfiguration",
+        "SecurityContext",
         "StorageMount",
         "StorageSource",
         "Tag",
@@ -195,7 +198,7 @@
     {
       "name": "CreateSession",
       "resource": "session",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "CreateSessionRequest",
       "response": "CreateSessionResponse",
@@ -210,7 +213,7 @@
     {
       "name": "CreateSessionSpace",
       "resource": "session_space",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "CreateSessionSpaceRequest",
       "response": "CreateSessionSpaceResponse",
@@ -270,7 +273,7 @@
     {
       "name": "DeleteRegistry",
       "resource": "registry",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DeleteRegistryRequest",
       "response": "DeleteRegistryResponse",
@@ -282,7 +285,7 @@
     {
       "name": "DeleteRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DeleteRegistryRecordRequest",
       "response": "DeleteRegistryRecordResponse",
@@ -306,7 +309,7 @@
     {
       "name": "DeleteSession",
       "resource": "session",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DeleteSessionRequest",
       "response": "DeleteSessionResponse",
@@ -318,7 +321,7 @@
     {
       "name": "DeleteSessionSpace",
       "resource": "session_space",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DeleteSessionSpaceRequest",
       "response": "DeleteSessionSpaceResponse",
@@ -389,7 +392,7 @@
     {
       "name": "DescribeEvents",
       "resource": "session_event",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeEventsRequest",
       "response": "DescribeEventsResponse",
@@ -418,7 +421,7 @@
     {
       "name": "DescribeRegistry",
       "resource": "registry",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeRegistryRequest",
       "response": "DescribeRegistryResponse",
@@ -432,7 +435,7 @@
     {
       "name": "DescribeRegistryAuditLogList",
       "resource": "registry_audit_log",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeRegistryAuditLogListRequest",
       "response": "DescribeRegistryAuditLogListResponse",
@@ -445,7 +448,7 @@
     {
       "name": "DescribeRegistryList",
       "resource": "registry",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeRegistryListRequest",
       "response": "DescribeRegistryListResponse",
@@ -460,7 +463,7 @@
     {
       "name": "DescribeRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeRegistryRecordRequest",
       "response": "DescribeRegistryRecordResponse",
@@ -469,13 +472,15 @@
         "CloudRecordVersion",
         "CloudVersionApprovalAction",
         "DescribeRegistryRecordRequest",
-        "DescribeRegistryRecordResponse"
+        "DescribeRegistryRecordResponse",
+        "HarnessVersionReference",
+        "MetadataEntry"
       ]
     },
     {
       "name": "DescribeRegistryRecordList",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeRegistryRecordListRequest",
       "response": "DescribeRegistryRecordListResponse",
@@ -489,7 +494,7 @@
     {
       "name": "DescribeRegistryRecordVersionList",
       "resource": "registry_record_version",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeRegistryRecordVersionListRequest",
       "response": "DescribeRegistryRecordVersionListResponse",
@@ -498,7 +503,9 @@
         "CloudRecordVersion",
         "CloudVersionApprovalAction",
         "DescribeRegistryRecordVersionListRequest",
-        "DescribeRegistryRecordVersionListResponse"
+        "DescribeRegistryRecordVersionListResponse",
+        "HarnessVersionReference",
+        "MetadataEntry"
       ]
     },
     {
@@ -509,6 +516,7 @@
       "request": "DescribeSandboxInstanceListRequest",
       "response": "DescribeSandboxInstanceListResponse",
       "objects": [
+        "Capabilities",
         "ComputerConfiguration",
         "CustomConfigurationDetail",
         "DNSConfig",
@@ -517,13 +525,18 @@
         "EnvVar",
         "Filter",
         "HttpGetAction",
+        "InitScript",
+        "LivenessProbeConfiguration",
         "MetadataVar",
         "MountOption",
         "OSWorldConfiguration",
         "PortConfiguration",
         "ProbeConfiguration",
+        "Resolution",
         "ResourceConfiguration",
+        "RestartConfiguration",
         "SandboxInstance",
+        "SecurityContext",
         "WAAConfiguration"
       ]
     },
@@ -537,6 +550,7 @@
       "objects": [
         "AgentBucketStorageSource",
         "CLSConfig",
+        "Capabilities",
         "CfsStorageSource",
         "ComputerConfiguration",
         "CosStorageSource",
@@ -548,14 +562,19 @@
         "Filter",
         "HttpGetAction",
         "ImageStorageSource",
+        "InitScript",
+        "LivenessProbeConfiguration",
         "LogConfiguration",
         "LogSources",
         "NetworkConfiguration",
         "OSWorldConfiguration",
         "PortConfiguration",
         "ProbeConfiguration",
+        "Resolution",
         "ResourceConfiguration",
+        "RestartConfiguration",
         "SandboxTool",
+        "SecurityContext",
         "StorageMount",
         "StorageSource",
         "Tag",
@@ -568,7 +587,7 @@
     {
       "name": "DescribeSession",
       "resource": "session",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeSessionRequest",
       "response": "DescribeSessionResponse",
@@ -583,7 +602,7 @@
     {
       "name": "DescribeSessionSpace",
       "resource": "session_space",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeSessionSpaceRequest",
       "response": "DescribeSessionSpaceResponse",
@@ -596,7 +615,7 @@
     {
       "name": "DescribeSessionSpaces",
       "resource": "session_space",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeSessionSpacesRequest",
       "response": "DescribeSessionSpacesResponse",
@@ -610,7 +629,7 @@
     {
       "name": "DescribeSessions",
       "resource": "session",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "DescribeSessionsRequest",
       "response": "DescribeSessionsResponse",
@@ -662,7 +681,7 @@
     {
       "name": "GetSkillPackageDownloadURL",
       "resource": "registry_skill_package",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "GetSkillPackageDownloadURLRequest",
       "response": "GetSkillPackageDownloadURLResponse",
@@ -674,7 +693,7 @@
     {
       "name": "GetSkillPackageUploadURL",
       "resource": "registry_skill_package",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "GetSkillPackageUploadURLRequest",
       "response": "GetSkillPackageUploadURLResponse",
@@ -682,7 +701,9 @@
         "CloudRecordVersion",
         "CloudVersionApprovalAction",
         "GetSkillPackageUploadURLRequest",
-        "GetSkillPackageUploadURLResponse"
+        "GetSkillPackageUploadURLResponse",
+        "HarnessVersionReference",
+        "MetadataEntry"
       ]
     },
     {
@@ -705,7 +726,7 @@
     {
       "name": "ModifySession",
       "resource": "session",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "ModifySessionRequest",
       "response": "ModifySessionResponse",
@@ -720,7 +741,7 @@
     {
       "name": "ModifySessionSpace",
       "resource": "session_space",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "ModifySessionSpaceRequest",
       "response": "ModifySessionSpaceResponse",
@@ -745,7 +766,7 @@
     {
       "name": "PreviewRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "PreviewRegistryRecordRequest",
       "response": "PreviewRegistryRecordResponse",
@@ -757,13 +778,15 @@
     {
       "name": "RejectRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "RejectRegistryRecordRequest",
       "response": "RejectRegistryRecordResponse",
       "objects": [
         "CloudRecordVersion",
         "CloudVersionApprovalAction",
+        "HarnessVersionReference",
+        "MetadataEntry",
         "RejectRegistryRecordRequest",
         "RejectRegistryRecordResponse"
       ]
@@ -788,21 +811,35 @@
       "request": "StartSandboxInstanceRequest",
       "response": "StartSandboxInstanceResponse",
       "objects": [
+        "AgentBucketStorageSource",
+        "Capabilities",
+        "CfsStorageSource",
         "ComputerConfiguration",
+        "CosStorageSource",
         "CustomConfiguration",
         "CustomConfigurationDetail",
         "DNSConfig",
         "EnvVar",
         "HttpGetAction",
+        "ImageStorageSource",
+        "InitScript",
+        "LivenessProbeConfiguration",
         "MetadataVar",
         "MountOption",
         "OSWorldConfiguration",
         "PortConfiguration",
         "ProbeConfiguration",
+        "Resolution",
         "ResourceConfiguration",
+        "RestartConfiguration",
         "SandboxInstance",
+        "SecurityContext",
         "StartSandboxInstanceRequest",
         "StartSandboxInstanceResponse",
+        "StorageMount",
+        "StorageSource",
+        "VolumeRef",
+        "VolumeTemplateRef",
         "WAAConfiguration"
       ]
     },
@@ -821,7 +858,7 @@
     {
       "name": "SyncRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "SyncRegistryRecordRequest",
       "response": "SyncRegistryRecordResponse",
@@ -829,6 +866,8 @@
         "CloudRecord",
         "CloudRecordVersion",
         "CloudVersionApprovalAction",
+        "HarnessVersionReference",
+        "MetadataEntry",
         "SyncRegistryRecordRequest",
         "SyncRegistryRecordResponse"
       ]
@@ -836,7 +875,7 @@
     {
       "name": "UpdateRegistry",
       "resource": "registry",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "UpdateRegistryRequest",
       "response": "UpdateRegistryResponse",
@@ -850,18 +889,21 @@
     {
       "name": "UpdateRegistryRecord",
       "resource": "registry_record",
-      "maturity": "preview",
+      "maturity": "stable",
       "route": "common_client",
       "request": "UpdateRegistryRecordRequest",
       "response": "UpdateRegistryRecordResponse",
       "objects": [
         "CloudAgentSourceInput",
+        "CloudFileSourceInput",
         "CloudMCPSourceInput",
         "CloudRecord",
         "CloudRecordLabelMutation",
         "CloudRecordVersion",
         "CloudSkillSourceInput",
         "CloudVersionApprovalAction",
+        "HarnessVersionReference",
+        "MetadataEntry",
         "UpdateRegistryRecordRequest",
         "UpdateRegistryRecordResponse"
       ]
@@ -887,20 +929,37 @@
       "request": "UpdateSandboxToolRequest",
       "response": "UpdateSandboxToolResponse",
       "objects": [
+        "AgentBucketStorageSource",
+        "CLSConfig",
+        "Capabilities",
+        "CfsStorageSource",
         "ComputerConfiguration",
+        "CosStorageSource",
         "CustomConfiguration",
         "DNSConfig",
         "EnvVar",
         "HttpGetAction",
+        "ImageStorageSource",
+        "InitScript",
+        "LivenessProbeConfiguration",
+        "LogConfiguration",
+        "LogSources",
         "NetworkConfiguration",
         "OSWorldConfiguration",
         "PortConfiguration",
         "ProbeConfiguration",
+        "Resolution",
         "ResourceConfiguration",
+        "RestartConfiguration",
+        "SecurityContext",
+        "StorageMount",
+        "StorageSource",
         "Tag",
         "UpdateSandboxToolRequest",
         "UpdateSandboxToolResponse",
         "VPCConfig",
+        "VolumeRef",
+        "VolumeTemplateRef",
         "WAAConfiguration"
       ]
     },

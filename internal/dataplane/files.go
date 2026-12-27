@@ -45,13 +45,15 @@ func (c *Client) ReadFile(ctx context.Context, path, user string) (io.ReadCloser
 	if err != nil {
 		return nil, err
 	}
-	c.setHeaders(req.Header, user)
+	if err := c.setHeaders(ctx, req.Header, user); err != nil {
+		return nil, err
+	}
 	response, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		_ = response.Body.Close()
+		drainAndClose(response.Body)
 		return nil, httpError(response.StatusCode)
 	}
 	return response.Body, nil
@@ -59,42 +61,45 @@ func (c *Client) ReadFile(ctx context.Context, path, user string) (io.ReadCloser
 
 // WriteFile streams a multipart upload and returns normalized metadata.
 func (c *Client) WriteFile(ctx context.Context, path string, body io.Reader, user string) (FileInfo, error) {
-	pipeReader, pipeWriter := io.Pipe()
-	multipartWriter := multipart.NewWriter(pipeWriter)
-	copyDone := make(chan error, 1)
-	go func() {
-		part, err := multipartWriter.CreateFormFile("file", path)
-		if err == nil {
-			_, err = io.Copy(part, body)
-		}
-		if closeErr := multipartWriter.Close(); err == nil {
-			err = closeErr
-		}
-		_ = pipeWriter.CloseWithError(err)
-		copyDone <- err
-	}()
 	endpoint, err := url.Parse(c.baseURL + "/files")
 	if err != nil {
-		_ = pipeReader.Close()
 		return FileInfo{}, err
 	}
 	query := endpoint.Query()
 	query.Set("path", path)
 	query.Set("username", NormalizeUser(user))
 	endpoint.RawQuery = query.Encode()
+	token, err := c.resolveToken(ctx)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	pipeReader, pipeWriter := io.Pipe()
+	multipartWriter := multipart.NewWriter(pipeWriter)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), pipeReader)
 	if err != nil {
 		_ = pipeReader.Close()
 		return FileInfo{}, err
 	}
 	req.Header.Set("Content-Type", multipartWriter.FormDataContentType())
-	c.setHeaders(req.Header, user)
+	setAuthHeaders(req.Header, token, user)
+	copyDone := make(chan error, 1)
+	go func() {
+		part, writeErr := multipartWriter.CreateFormFile("file", path)
+		if writeErr == nil {
+			_, writeErr = io.Copy(part, body)
+		}
+		if closeErr := multipartWriter.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+		_ = pipeWriter.CloseWithError(writeErr)
+		copyDone <- writeErr
+	}()
 	response, err := c.httpClient.Do(req)
 	if err != nil {
 		_ = pipeReader.Close()
 		return FileInfo{}, err
 	}
-	defer response.Body.Close()
+	defer drainAndClose(response.Body)
 	if copyErr := <-copyDone; copyErr != nil {
 		return FileInfo{}, copyErr
 	}
@@ -124,7 +129,11 @@ func (c *Client) WriteFile(ctx context.Context, path string, body io.Reader, use
 }
 
 func (c *Client) ListFiles(ctx context.Context, path string, depth int, user string) ([]FileInfo, error) {
-	response, err := c.filesystem.ListDir(ctx, request(c, &fs.ListDirRequest{Path: path, Depth: uint32(depth)}, user))
+	req, err := request(ctx, c, &fs.ListDirRequest{Path: path, Depth: uint32(depth)}, user)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.filesystem.ListDir(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}
@@ -136,7 +145,11 @@ func (c *Client) ListFiles(ctx context.Context, path string, depth int, user str
 }
 
 func (c *Client) StatFile(ctx context.Context, path, user string) (FileInfo, error) {
-	response, err := c.filesystem.Stat(ctx, request(c, &fs.StatRequest{Path: path}, user))
+	req, err := request(ctx, c, &fs.StatRequest{Path: path}, user)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	response, err := c.filesystem.Stat(ctx, req)
 	if err != nil {
 		return FileInfo{}, wrapWireError(err)
 	}
@@ -144,7 +157,11 @@ func (c *Client) StatFile(ctx context.Context, path, user string) (FileInfo, err
 }
 
 func (c *Client) MakeDir(ctx context.Context, path, user string) (FileInfo, error) {
-	response, err := c.filesystem.MakeDir(ctx, request(c, &fs.MakeDirRequest{Path: path}, user))
+	req, err := request(ctx, c, &fs.MakeDirRequest{Path: path}, user)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	response, err := c.filesystem.MakeDir(ctx, req)
 	if err != nil {
 		return FileInfo{}, wrapWireError(err)
 	}
@@ -152,7 +169,11 @@ func (c *Client) MakeDir(ctx context.Context, path, user string) (FileInfo, erro
 }
 
 func (c *Client) MoveFile(ctx context.Context, source, destination, user string) (FileInfo, error) {
-	response, err := c.filesystem.Move(ctx, request(c, &fs.MoveRequest{Source: source, Destination: destination}, user))
+	req, err := request(ctx, c, &fs.MoveRequest{Source: source, Destination: destination}, user)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	response, err := c.filesystem.Move(ctx, req)
 	if err != nil {
 		return FileInfo{}, wrapWireError(err)
 	}
@@ -160,8 +181,20 @@ func (c *Client) MoveFile(ctx context.Context, source, destination, user string)
 }
 
 func (c *Client) RemoveFile(ctx context.Context, path, user string) error {
-	_, err := c.filesystem.Remove(ctx, request(c, &fs.RemoveRequest{Path: path}, user))
+	req, err := request(ctx, c, &fs.RemoveRequest{Path: path}, user)
+	if err != nil {
+		return err
+	}
+	_, err = c.filesystem.Remove(ctx, req)
 	return wrapWireError(err)
+}
+
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 4096))
+	_ = body.Close()
 }
 
 func checkedFileInfo(entry *fs.EntryInfo) (FileInfo, error) {

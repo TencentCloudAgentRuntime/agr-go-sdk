@@ -39,7 +39,11 @@ type WatchStream struct {
 
 // StartWatch waits for the runtime start barrier before returning.
 func (c *Client) StartWatch(ctx context.Context, path string, recursive, includeEntry bool, user string) (*WatchStream, error) {
-	stream, err := c.filesystem.WatchDir(ctx, request(c, &fs.WatchDirRequest{Path: path, Recursive: recursive}, user))
+	req, err := request(ctx, c, &fs.WatchDirRequest{Path: path, Recursive: recursive}, user)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := c.filesystem.WatchDir(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}

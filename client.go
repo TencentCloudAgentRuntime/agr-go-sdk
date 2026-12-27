@@ -129,19 +129,19 @@ func (c *Client) PreCacheImages() *PreCacheImageManager { return c.preCacheImage
 // Deployments returns the Deployment control and data-plane service bound to this client.
 func (c *Client) Deployments() *DeploymentManager { return c.deployments }
 
-// Volumes returns the Preview standalone Volume service.
+// Volumes returns the Experimental standalone Volume service.
 func (c *Client) Volumes() *VolumeManager { return c.volumes }
 
-// VolumeTemplates returns the Preview derived-Volume template service.
+// VolumeTemplates returns the Experimental derived-Volume template service.
 func (c *Client) VolumeTemplates() *VolumeTemplateManager { return c.volumeTemplates }
 
-// SessionSpaces returns the Preview SessionSpace service.
+// SessionSpaces returns the SessionSpace service.
 func (c *Client) SessionSpaces() *SessionSpaceManager { return c.sessionSpaces }
 
-// Sessions returns the Preview Session and Event service.
+// Sessions returns the Session and Event service.
 func (c *Client) Sessions() *SessionManager { return c.sessions }
 
-// Registries returns the Preview Registry service.
+// Registries returns the Registry service.
 func (c *Client) Registries() *RegistryManager { return c.registries }
 
 // NewClient constructs a client without creating a sandbox. Region defaults from

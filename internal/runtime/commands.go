@@ -115,7 +115,11 @@ func (g *Generation) ListCommands(ctx context.Context, user string) (out []model
 func (g *Generation) Run(ctx context.Context, config model.ProcessConfig) (result model.CommandResult, err error) {
 	ctx, finish, started := g.requestOperation(ctx)
 	defer finish()
-	defer func() { err = operationError(ctx, "Commands.Run", err) }()
+	defer func() {
+		if err != nil {
+			err = operationError(ctx, "Commands.Run", err)
+		}
+	}()
 	limit := config.MaxOutputBytes
 	if limit == 0 {
 		limit = defaultMaxOutputBytes
@@ -141,6 +145,12 @@ func (g *Generation) Run(ctx context.Context, config model.ProcessConfig) (resul
 		case dataplane.ProcessStderr:
 			stderr.write(event.Data)
 		case dataplane.ProcessEnd:
+			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
+			// connections return cleanly to the idle pool, bounded so a peer that
+			// keeps the stream open after ProcessEnd cannot hang Run.
+			drainTimer := time.AfterFunc(100*time.Millisecond, finish)
+			_, _ = stream.Recv()
+			drainTimer.Stop()
 			return model.CommandResult{ExitCode: event.Exit.Code, Stdout: stdout.bytes(), Stderr: stderr.bytes(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}, nil
 		}
 	}

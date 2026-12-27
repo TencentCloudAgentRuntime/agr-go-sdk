@@ -10,8 +10,10 @@
 `agr-go-sdk` 是产品级的新 Go module，从完整的托管 Sandbox 旅程起步，并通过
 `Client` 承载其他经过评审的 AGR 一级资源。它不是 `ags-go-sdk` 的源码兼容版本。
 
-建议按应用或组件逐个迁移。不要混用两个 module 的句柄、生成消息、凭证或数据面
-Client。
+建议按应用或组件逐个迁移。不要在同一个 Go 二进制中同时链接 `ags-go-sdk` 和
+`agr-go-sdk`：两个 module 都会向 `protoregistry.GlobalFiles` 注册上游
+`tool/process/process.proto`，程序启动初始化阶段即会 panic，无法按功能在单进程内
+分批混用。也不要混用两个 module 的句柄、生成消息、凭证或数据面 Client。
 
 ## Module 与包路径
 
@@ -37,7 +39,8 @@ import agr "github.com/TencentCloudAgentRuntime/agr-go-sdk"
 | `Create(ctx, toolName, options...)` | 传入 `CreateOptions{Tool: ToolRef{Name: toolName}}`；精确指定 Tool ID 时使用 `ToolRef{ID: id}`。选项改为值类型字段，不再使用旧版单次调用 option 函数。 |
 | `WithClient(*ags.Client)` 或 `common.CredentialIface` | 使用 `WithCredential`、`WithTemporaryCredential` 或 `WithCredentialProvider` 构造 `agr.Client`。不再支持注入生成的 Cloud Client。 |
 | 用于 Sandbox 的 `WithDataPlaneDomain("example.com")` | 改用 `WithSandboxDomain("ap-guangzhou.example.com")`：新值包含地域，同时作用于 Sandbox 端口 Host 和托管数据面连接。`WithDataPlaneDomain` 现**仅用于 Deployment**。 |
-| `WithScheme("http")`、可变 `ConnectionConfig` 或携带实例 Token 调用 `tool/*`.New | 不提供仅凭实例 Token 的数据面直连入口，也不提供 HTTP Scheme 开关。托管连接通过云凭证获取访问材料并使用 HTTPS。依赖直连 Token 访问的调用方不能原样迁移该路径。 |
+| 携带已有 `envd` 域名和实例 Token 调用 `tool/filesystem.New` / `tool/command.New` | 改用 `agr.NewSandboxConnection(agr.SandboxConnectionOptions{Host, AccessToken/TokenProvider, HTTPClient})`。直接通过 HTTPS 访问 `Files()` 和 `Commands()`，不查云、不探测、不恢复、不续期，并在 Token 轮换时复用 `HTTPClient` 连接池。 |
+| `WithScheme("http")`、任意自定义数据面 Header 或仅凭 Token 直连 `tool/code.New` | 有意不支持。`NewSandboxConnection` 强制使用 HTTPS、禁用重定向，且仅提供 `Files()` 与 `Commands()`。受管理的 `Sandbox.Code()` 通过 `Client` 使用。 |
 | `sb.GetHost(port) string` | `sb.GetHost(port) (string, error)`，端口不合法时返回错误。 |
 | `sb.Kill(ctx)` 或包级 `Kill` | 改用 `sb.Delete(ctx)` 或 `client.Sandboxes().Delete(ctx, id)`。`Close()` 只释放本地句柄。 |
 | `sb.Files`、`sb.Commands`、`sb.Code` 字段 | 改调 `sb.Files()`、`sb.Commands()`、`sb.Code()`；不要在 Sandbox 关闭后继续持有这些服务对象。 |
@@ -45,9 +48,14 @@ import agr "github.com/TencentCloudAgentRuntime/agr-go-sdk"
 | `RunCodeConfig.ContextId` | 改用受管理的 `CodeContext` 或显式 `NewExternalCodeContextRef(id)`；后者依赖服务端校验。 |
 
 旧版 SDK 允许通过 `connection.Config{Domain, AccessToken, Headers, Proxy, Scheme}`
-直接构造 Files、Commands 和 Code Client。新版刻意不提供任意实例 Token、自定义数据面
-Header 或手工指定数据面 URL 的对应入口。`WithHTTPClient` 可传入受信任的 HTTP
-传输配置，但不会恢复上述公开连接控制项。请在修改导入前先盘点这类用法。
+直接构造 Files、Commands 和 Code Client。在 AGR 中，已经持有运行时主机名和实例 Token
+（例如来自 AGS `AcquireSandboxInstanceToken` 或 E2B 网关 `envdAccessToken`）的调用方，
+可将文件和命令操作迁移到 `agr.NewSandboxConnection`，传入静态 `AccessToken` 或按请求
+刷新的 `TokenProvider` 以及自定义 `HTTPClient`（例如仅走 `tcp4` 拨号并保留 Host、TLS
+SNI 与证书校验）。完整示例见
+[直连数据面 Cookbook](examples/cookbook/13_direct_connection/main.go)。明文 `http://`、
+任意自定义数据面 Header 以及仅凭 Token 直连 `Code` 仍刻意不支持；修改导入前请先盘点
+这类用法。
 
 ## 入口对照
 
@@ -201,7 +209,8 @@ result, err := sb.Code().Run(
 在移除 `ags-go-sdk` 依赖前，请确认：
 
 1. 盘点所有直连实例 Token Client、自定义 Scheme/Header/Proxy 以及直接使用 protobuf 或
-   腾讯云生成模型的位置，在移除旧包前先确定替代接入方式；
+   腾讯云生成模型的位置；将文件和命令直连迁移至 `agr.NewSandboxConnection`，并确保同一
+   二进制不同时链接 `ags-go-sdk` 与 `agr-go-sdk`；
 2. 替换旧导入（包括深层 `connection`、`constant`、`pb`、`sandbox/*` 和 `tool/*` 路径），
    并固定已发布的 AGR 版本；
 3. 使用消费者自身声明的 Go 工具链完成编译，并运行其确定性单测及 AGR SDK 消费者夹具；

@@ -148,6 +148,91 @@ func TestCodeRequestRewritesManagementPortAndPreservesExplicitPort(t *testing.T)
 	}
 }
 
+func TestNewDirectRotatesTokenAndRejectsRedirects(t *testing.T) {
+	var seenTokens []string
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("redirect target must never be contacted")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenTokens = append(seenTokens, r.Header.Get("X-Access-Token"))
+		if r.URL.Query().Get("path") == "/redirect" {
+			http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	token := "token-1"
+	client := NewDirect(server.URL, "", func(context.Context) (string, error) { return token, nil }, server.Client())
+
+	body, err := client.ReadFile(context.Background(), "/a", "USER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(body)
+	_ = body.Close()
+
+	token = "token-2"
+	body, err = client.ReadFile(context.Background(), "/b", "USER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(body)
+	_ = body.Close()
+
+	if len(seenTokens) != 2 || seenTokens[0] != "token-1" || seenTokens[1] != "token-2" {
+		t.Fatalf("seen tokens = %v", seenTokens)
+	}
+
+	_, err = client.ReadFile(context.Background(), "/redirect", "USER")
+	var wire *WireError
+	if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusFound {
+		t.Fatalf("redirect error = %#v", err)
+	}
+}
+
+func TestNewDirectTokenProviderErrorsAreRedacted(t *testing.T) {
+	calledHTTP := false
+	client := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+		return "", errors.New("secret-provider-detail-xyz")
+	}, &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		calledHTTP = true
+		return nil, errors.New("unexpected")
+	})})
+
+	_, err := client.ReadFile(context.Background(), "/a", "USER")
+	var wire *WireError
+	if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_PROVIDER_FAILED" {
+		t.Fatalf("provider error = %#v", err)
+	}
+	if strings.Contains(err.Error(), "secret-provider-detail-xyz") {
+		t.Fatalf("error leaked provider secret: %v", err)
+	}
+	if calledHTTP {
+		t.Fatal("HTTP transport was invoked despite token provider failure")
+	}
+
+	emptyClient := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+		return "", nil
+	}, nil)
+	_, err = emptyClient.WriteFile(context.Background(), "/a", strings.NewReader("payload"), "USER")
+	if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_MISSING" {
+		t.Fatalf("empty token error = %#v", err)
+	}
+
+	badClient := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+		return "bad\r\ntoken", nil
+	}, nil)
+	_, err = badClient.ReadFile(context.Background(), "/a", "USER")
+	if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_INVALID" {
+		t.Fatalf("invalid token error = %#v", err)
+	}
+}
+
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {

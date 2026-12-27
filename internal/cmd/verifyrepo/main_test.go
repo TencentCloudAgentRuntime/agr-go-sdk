@@ -62,10 +62,25 @@ func TestPrivateWireBoundaryRejectsRootConnectionMaterial(t *testing.T) {
 	writeFixture(t, root, "runtime.go", `package agr
 import wire "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/dataplane"
 var _ = wire.New("https://49983-instance.region.tencentags.com", "token", nil)
+var _ = wire.NewDirect("https://example.invalid", "token", nil, nil)
 `)
 	failures := privateWireBoundaryFailures(root)
 	if !containsFailure(failures, "runtime endpoint outside internal/dataplane") || !containsFailure(failures, "constructs a raw data-plane client") {
 		t.Fatalf("failures = %v", failures)
+	}
+}
+
+func TestDocumentAndPathChecksSkipWorktreeGitFile(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, ".git", "gitdir: /data/"+"workspace/main/.git/worktrees/feature\n")
+	writeFixture(t, root, "README.md", "# Test\n")
+	if failures := documentAndPathFailures(root); len(failures) != 0 {
+		t.Fatalf("worktree .git file caused failures = %v", failures)
+	}
+	writeFixture(t, root, "notes.txt", "leaked /data/"+"workspace/path\n")
+	failures := documentAndPathFailures(root)
+	if !containsFailure(failures, "notes.txt contains local path") {
+		t.Fatalf("failures = %v, want notes.txt local path failure", failures)
 	}
 }
 

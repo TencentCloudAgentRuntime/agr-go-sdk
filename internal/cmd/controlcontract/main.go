@@ -31,7 +31,7 @@ const (
 	allChannels      = "all"
 )
 
-var releaseVersionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[1-9][0-9]*)?$`)
+var releaseVersionPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 type actionRoute struct {
 	Name     string `json:"name"`
@@ -406,7 +406,7 @@ func runReleaseCheck(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("release-check", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	root := fs.String("root", ".", "agr-go-sdk repository root")
-	version := fs.String("version", "", "release version, for example v0.2.0 or v0.3.0-preview.1")
+	version := fs.String("version", "", "release version, for example v0.2.0 or v1.0.0")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -437,23 +437,28 @@ func runReleaseCheck(args []string, stdout io.Writer) error {
 			return err
 		}
 	}
-	fmt.Fprintf(stdout, "%s is eligible for the %s contract channel\n", *version, channel)
+	if channel == previewChannel {
+		fmt.Fprintf(stdout, "%s is eligible for single-track pre-1.0 release (includes preview contract capabilities)\n", *version)
+	} else {
+		fmt.Fprintf(stdout, "%s is eligible for single-track release (stable contract only)\n", *version)
+	}
 	return nil
 }
 
 func releaseChannel(version string, routing routingContract) (string, error) {
-	if !releaseVersionPattern.MatchString(version) {
-		return "", fmt.Errorf("release version %q must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-preview.N", version)
+	matches := releaseVersionPattern.FindStringSubmatch(version)
+	if matches == nil {
+		return "", fmt.Errorf("release version %q must be vMAJOR.MINOR.PATCH (single-track semver; -preview.N tags are not used)", version)
 	}
 	hasPreview := hasPreviewCapabilities(routing)
-	if strings.Contains(version, "-preview.") {
-		if !hasPreview {
-			return "", errors.New("preview release has no declared preview actions or fields")
+	if matches[1] == "0" {
+		if hasPreview {
+			return previewChannel, nil
 		}
-		return previewChannel, nil
+		return stableChannel, nil
 	}
 	if hasPreview {
-		return "", errors.New("stable release cannot contain preview actions or fields")
+		return "", errors.New("v1+ release cannot contain preview actions or fields; promote them to stable before tagging")
 	}
 	return stableChannel, nil
 }

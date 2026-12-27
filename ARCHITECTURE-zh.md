@@ -19,29 +19,41 @@ Client
   |-- PreCacheImageManager -> PreCacheImageInfo
   |-- DeploymentManager -> DeploymentInfo
   |                       `-> DeploymentConnection -> HTTP / SSE / WebSocket
-  |-- VolumeManager -> VolumeInfo
-  |-- VolumeTemplateManager -> VolumeTemplateInfo
+  |-- VolumeManager -> VolumeInfo                  （Experimental）
+  |-- VolumeTemplateManager -> VolumeTemplateInfo  （Experimental）
   |-- SessionSpaceManager -> SessionSpaceInfo
   |-- SessionManager -> SessionInfo / EventInfo
   `-- RegistryManager -> RegistryInfo
                          `-- RegistryRecordManager -> Record / Version / AuditLog
+
+SandboxConnection（无需 Client 的 HTTPS 直连数据面）
+  |-- Files
+  `-- Commands
 ```
 
 一个 `Client` 绑定一套腾讯云身份、地域、Endpoint 和请求策略。Create 和 Connect 都返回
 唯一的 `*agr.Sandbox`。`sandbox` 包只是基于环境变量的 Client 快捷入口，不包含另一套
 Sandbox 实现。
 
-Preview SessionSpace 和 Session manager 是账号级纯控制面服务。Session 由 Space、User 和
+`NewSandboxConnection` 为已经持有运行时主机名和实例 Token（或按请求 `SandboxTokenProvider`）
+的调用方提供直连 HTTPS 数据面句柄（`*agr.SandboxConnection`）。它复用 `Sandbox` 的
+`Files` 和 `Commands` 门面以及 `internal/runtime` generation 所有权，不发起云 API 调用
+或就绪探测，并在 Token 轮换时继续复用调用方的 `http.Transport` 连接池。
+
+SessionSpace 和 Session manager 是账号级纯控制面服务。Session 由 Space、User 和
 Session 三部分共同标识，SDK 不补全默认值。状态与 Event 中的 JSON 由 SDK 校验大小和对象
 结构。Session 不属于 Sandbox generation、CodeContext 或 Deployment affinity，也没有本地
 `Close`；远端清理顺序是先删除 Session，再删除 SessionSpace。
 
-Preview Registry manager 是账号级控制面服务。Record manager 必须绑定明确的 Registry ID；
+Registry manager 是账号级控制面服务。Record manager 必须绑定明确的 Registry ID；
 Version 只能通过互斥的 Version ID 或 Label 选择。描述符、来源配置、Preview 结果和审计 JSON
 是有界的 SDK 自有值。远程 `Preview` 是只读操作，`Sync` 是调用方显式发起的 mutation。
 Skill 包传输使用独立的内部数据面：公共 API 只接收 `io.Reader`/`io.Writer`，短期预签名 URL
 不进入公共模型。传输有大小上限、拒绝重定向、不转发 Cloud Authorization、下载时校验
 SHA-256，并且从不解压归档。
+
+Experimental 阶段的 Volume 和 VolumeTemplate manager 也是账号级纯控制面服务，返回 SDK 自有
+不可变值；删除 Sandbox 或 Tool 不会隐式删除独立存储。
 
 Tool 和预热 manager 是账号级纯控制面服务。它们返回的描述、mutation 回执和任务状态是
 SDK 自有的不可变值，不是已连接 handle：没有本地 generation，也不需要 `Close`。mutation
@@ -73,7 +85,7 @@ agr / sandbox（公共 facade）
 - 根包负责公共选项、参数校验、稳定错误，以及公共模型和内部 DTO 的转换。
 - `internal/controlplane` 负责 Cloud Client、签名集成、typed Action 映射、生命周期轮询、
   Metrics 请求、实例 Token 获取和新 runtime generation 的构造。
-- Preview Volume、Session 和 Registry Action 仅通过内部白名单调用腾讯云官方 `common.CommonClient`。
+- Session、Registry 以及 Experimental 阶段的 Volume Action 仅通过内部白名单调用腾讯云官方 `common.CommonClient`。
   typed Action 失败后不会回退到 raw 路由，公共 API 也不暴露通用 RawCall。
 - `internal/runtime` 负责 generation 有效性、请求生命周期、handle、stream pump、有界队列、
   输出聚合和本地失效。
@@ -125,10 +137,9 @@ Header 学习 affinity ID，并串行处理首次发现和轮换，避免迟到�
 白名单和生成的控制面快照用于证明契约来源，不是第二套公共 API。两套 v2 manifest 记录
 固定的 CLI revision、来源 channel、有效契约哈希，以及各 Action 所属资源、成熟度、route、
 请求/响应类型和引用对象闭包。stable 读取基础 API。preview 委托 CLI 合成 patch，过滤未被
-选择的 patch 字段，并且必须保持为 stable 的结构超集。Preview 通过语义化预发布版本交付，
-不使用运行时开关或 Go build tag。
-稳定和 Preview 公共 Go API 分别保存 snapshot。开发阶段由已评审 registry 选择当前源码对应
-的 snapshot；发布阶段按 tag 再选择一次。
+选择的 patch 字段，并且必须保持为 stable 的结构超集。1.0 之前采用单轨版本发布（`v0.x.y`），
+统一使用单一公共 Go API 快照（`contracts/public-api.txt`），不使用运行时开关或 Go build
+tag；仍依赖 patch 的实验性能力在发布 `v1.0.0` 前必须转正为 `stable`。
 
 ## 验证
 

@@ -2,10 +2,16 @@
 // Client is the product-level entry point for Tencent Cloud credentials,
 // regions, transport policy, and first-class resources. Stable resources cover
 // managed Sandboxes (lifecycle, files, processes, PTY, watch, code execution,
-// and Cloud Monitor metrics), Tools, image pre-cache tasks, and Deployments
-// (control plane and managed HTTP/SSE/WebSocket data-plane connections).
-// Preview prereleases additionally expose Volume, VolumeTemplate, SessionSpace,
-// Session/Event, and Registry/Record/Skill-package managers.
+// and Cloud Monitor metrics), Tools, image pre-cache tasks, Deployments
+// (control plane and managed HTTP/SSE/WebSocket data-plane connections),
+// SessionSpaces, Sessions/Events, and Registries/Records/Skill packages.
+// Standalone Volume and VolumeTemplate managers are Experimental while their
+// control-plane schemas remain patch-backed.
+//
+// For already-running sandboxes accessed with a caller-supplied runtime host
+// and instance access token (for example from AcquireSandboxInstanceToken or an
+// E2B gateway), NewSandboxConnection provides direct HTTPS Files and Commands
+// access with custom HTTP transports and token rotation without Cloud API calls.
 //
 // Construct a Client with explicit region and credential options for services
 // that use multiple accounts. The sandbox subpackage exposes environment-backed

@@ -263,7 +263,7 @@ type ToolStorageSource struct {
 	AgentBucket *ToolAgentBucketStorage
 }
 
-// ToolVolumeRef selects one existing Preview Volume by ID, name, or both.
+// ToolVolumeRef selects one existing Volume by ID, name, or both.
 type ToolVolumeRef struct {
 	// ID is the stable Volume identity.
 	ID string
@@ -271,7 +271,7 @@ type ToolVolumeRef struct {
 	Name string
 }
 
-// ToolVolumeTemplateRef derives or reuses a Volume from a Preview template.
+// ToolVolumeTemplateRef derives or reuses a Volume from a VolumeTemplate.
 type ToolVolumeTemplateRef struct {
 	// Name is the VolumeTemplate name.
 	Name string
@@ -289,9 +289,9 @@ type ToolStorageMount struct {
 	ReadOnly *bool
 	// Source is the storage backend; nil preserves the service default.
 	Source *ToolStorageSource
-	// Volume mounts one existing Preview Volume. It is mutually exclusive with Source and VolumeTemplate.
+	// Volume mounts one existing Volume. It is mutually exclusive with Source and VolumeTemplate.
 	Volume *ToolVolumeRef
-	// VolumeTemplate derives or reuses a Preview Volume. It is mutually exclusive with Source and Volume.
+	// VolumeTemplate derives or reuses a Volume from a template. It is mutually exclusive with Source and Volume.
 	VolumeTemplate *ToolVolumeTemplateRef
 }
 
@@ -1114,7 +1114,7 @@ type volumeControlPlane interface {
 	DeleteVolume(context.Context, volumeTarget) error
 }
 
-// VolumeManager manages Preview Volumes for one Client identity and region.
+// VolumeManager manages Experimental standalone Volumes for one Client identity and region.
 type VolumeManager struct{ client *Client }
 
 func (m *VolumeManager) transport(operation string) (volumeControlPlane, error) {
@@ -1482,7 +1482,7 @@ type volumeTemplateControlPlane interface {
 	DeleteVolumeTemplate(context.Context, volumeTarget) error
 }
 
-// VolumeTemplateManager manages Preview templates for one Client identity and region.
+// VolumeTemplateManager manages Experimental Volume templates for one Client identity and region.
 type VolumeTemplateManager struct{ client *Client }
 
 func (m *VolumeTemplateManager) transport(operation string) (volumeTemplateControlPlane, error) {

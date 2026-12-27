@@ -111,29 +111,29 @@ only when the effective public API contains the Action but the official Go SDK d
 it in `common_actions`. A typed network or service error must never switch to CommonClient because
 that can submit a mutation twice. Do not edit the generated effective snapshot or its hashes by hand.
 
-## Preview releases
+## Single-track releases and experimental capabilities
 
-Preview is selected by module version, not by a Client option, environment variable, request
-header, or Go build tag. A preview capability keeps the root module path and public resource
-names, is marked Experimental in GoDoc, and is released only as a semantic-version prerelease such
-as `v0.3.0-preview.1`.
+Pre-1.0 releases use a single version track (`v0.x.y`) without `-preview.N` prereleases, runtime
+switches, environment variables, request headers, or Go build tags. Capabilities whose upstream
+control-plane schema still depends on `api.patch.json` keep the root module path and public
+resource names, are marked **Experimental** in GoDoc, and are tracked with `"maturity": "preview"`
+in `contracts/control-plane.json`.
 
-Before tagging, run one of:
+Before tagging, run:
 
 ```bash
-make verify-release-channel VERSION=v0.2.0
-make verify-release-channel VERSION=v0.3.0-preview.1
+make verify-release VERSION=v0.2.0
 ```
 
-A stable version is rejected while the reviewed registry contains preview Actions or fields. A
-preview version is rejected when it contains no declared preview capability. Preview promotion
-requires the Action or field to exist in the CLI base API, unchanged captured-request behavior,
-an updated maturity, API snapshot review, release notes, and real Cloud validation.
+(`make verify-release-channel VERSION=v0.2.0` remains an alias.)
 
-`make verify-api` selects `contracts/public-api-stable.txt` until the registry contains a preview
-Action or field, then selects `contracts/public-api-preview.txt`. Stable-only development keeps
-both snapshots identical. Preview development updates only the preview snapshot and preserves the
-last reviewed stable baseline. `verify-release-channel` checks the snapshot selected by the tag.
+For `v0.x.y`, the gate verifies both the stable base contract snapshot and the merged preview
+superset snapshot alongside `contracts/public-api.txt`. For `v1.0.0` and later tags, any remaining
+`preview` Action or field fails the graduation gate until it enters the CLI base API (`api.json`)
+and is promoted to `stable`. Prerelease `-preview.N` tags are rejected.
+
+`make verify-api` compares `go doc -all .` and `go doc -all ./sandbox` against the single reviewed
+snapshot `contracts/public-api.txt`.
 
 ## Protocol changes
 

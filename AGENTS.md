@@ -10,10 +10,13 @@ Keep every tracked file suitable for a public source repository.
 - `Client` is the product-level root for credentials, region, endpoints,
   transport policy, and first-class resources.
 - Stable resources are `Sandbox` (with generation-bound Files, Commands, Code,
-  PTY, Watch, Metrics, and lifecycle APIs), `Tool`, `PreCacheImage`, and
-  `Deployment` (control plane and managed HTTP/SSE/WebSocket connections).
-  Preview prereleases additionally expose `Volume`, `VolumeTemplate`,
-  `SessionSpace`, `Session`/Events, and `Registry`/Record/Skill-package APIs.
+  PTY, Watch, Metrics, and lifecycle APIs), `SandboxConnection` (direct HTTPS
+  Files and Commands access for caller-supplied runtime hosts and tokens),
+  `Tool`, `PreCacheImage`, `Deployment` (control plane and managed
+  HTTP/SSE/WebSocket connections), `SessionSpace`, `Session`/Events, and
+  `Registry`/Record/Skill-package APIs. Pre-1.0 single-track releases
+  additionally expose Experimental `Volume` and `VolumeTemplate` managers while
+  their control-plane schemas remain patch-backed.
 - The `sandbox` package contains only environment-backed shortcuts that return
   the same `*agr.Sandbox` type as `Client.Sandboxes()`.
 - Do not add placeholder services for unreviewed future resources. A new
@@ -38,12 +41,14 @@ This repository was bootstrapped from the reviewed implementation in
 simulate source compatibility. The old module remains a separate maintenance
 line until its consumers migrate.
 
-The SDK is pre-1.0. Public changes still require an API diff, tests, an
-`Unreleased` changelog entry, and migration notes when users must change code.
-Preview capabilities use semantic-version prereleases. Do not add a runtime
-channel option, environment toggle, request header, or Go build tag. Stable
-tags must not contain preview Actions or fields. Preserve the stable public API
-snapshot while developing preview capabilities; update only the preview snapshot.
+The SDK is pre-1.0 and publishes single-track `v0.x.y` releases without
+separate `-preview.N` prerelease channels. Public changes still require an API
+diff against `contracts/public-api.txt`, tests, an `Unreleased` changelog
+entry, and migration notes when users must change code. Do not add a runtime
+channel option, environment toggle, request header, or Go build tag. Patch-backed
+`preview` Actions or fields are marked Experimental in GoDoc, tracked in
+`contracts/control-plane.json`, verified as a superset of the stable base
+contract, and rejected by the release gate for `v1.0.0` and later tags.
 
 ## Architecture
 

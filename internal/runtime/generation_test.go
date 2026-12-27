@@ -55,3 +55,24 @@ func TestOwnerReplacementInvalidatesOldGeneration(t *testing.T) {
 		t.Fatalf("current generation = %p, %v", got, err)
 	}
 }
+
+func TestDirectGenerationAndOwnerReportConnectionClosed(t *testing.T) {
+	generation := NewDirectGeneration(DirectConfig{
+		BaseURL:     "https://runtime.invalid",
+		AccessToken: "direct-token",
+	})
+	owner := NewOwnerWithClosedReason(generation, "CONNECTION_CLOSED")
+	operation, finish := generation.operation(context.Background())
+	defer finish()
+
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var failure *model.Error
+	if cause := context.Cause(operation); !errors.As(cause, &failure) || failure.Code != model.Conflict || failure.Reason != "CONNECTION_CLOSED" {
+		t.Fatalf("operation cause after direct Close = %#v", cause)
+	}
+	if _, err := owner.Generation("Files.Stat"); !errors.As(err, &failure) || failure.Code != model.Conflict || failure.Reason != "CONNECTION_CLOSED" {
+		t.Fatalf("owner.Generation after direct Close = %#v", err)
+	}
+}

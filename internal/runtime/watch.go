@@ -34,6 +34,7 @@ type WatchHandle[E any] struct {
 	once          sync.Once
 	paused        atomic.Bool
 	release       func()
+	closeErr      func(string) error
 	mapper        WatchMapper[E]
 }
 
@@ -62,7 +63,7 @@ func StartWatch[E any](g *Generation, ctx context.Context, root string, options 
 	if buffer == 0 {
 		buffer = defaultWatchBuffer
 	}
-	handle := &WatchHandle[E]{ctx: streamCtx, cancel: cancel, stream: stream, root: root, watchID: hex.EncodeToString(random), events: make(chan E, buffer), mapper: mapper}
+	handle := &WatchHandle[E]{ctx: streamCtx, cancel: cancel, stream: stream, root: root, watchID: hex.EncodeToString(random), events: make(chan E, buffer), closeErr: g.closedError, mapper: mapper}
 	handle.release = func() { g.unregister(handle) }
 	if err = g.register(handle); err != nil {
 		_ = handle.invalidate()
@@ -80,7 +81,11 @@ func (h *WatchHandle[E]) pump() {
 		if err != nil {
 			if err != io.EOF {
 				if h.paused.Load() {
-					err = failure(model.InstancePaused, "Files.Watch", "INSTANCE_PAUSED")
+					if h.closeErr != nil {
+						err = h.closeErr("Files.Watch")
+					} else {
+						err = failure(model.InstancePaused, "Files.Watch", "INSTANCE_PAUSED")
+					}
 				} else {
 					err = operationError(h.ctx, "Files.Watch", err)
 				}

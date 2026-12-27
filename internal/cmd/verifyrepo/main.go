@@ -19,34 +19,7 @@ var markdownLink = regexp.MustCompile(`\[[^]]*\]\(([^)]+)\)`)
 
 func main() {
 	var failures []string
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if path == ".git" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		text := string(data)
-		for _, forbidden := range []string{"/data/" + "workspace/", "/data/" + "home/"} {
-			if strings.Contains(text, forbidden) {
-				failures = append(failures, fmt.Sprintf("%s contains local path %q", path, forbidden))
-			}
-		}
-		if strings.HasSuffix(path, ".md") {
-			failures = append(failures, brokenLinks(path, text)...)
-		}
-		return nil
-	})
-	if err != nil {
-		failures = append(failures, err.Error())
-	}
+	failures = append(failures, documentAndPathFailures(".")...)
 	failures = append(failures, exportedDocFailures(".")...)
 	failures = append(failures, privateWireBoundaryFailures(".")...)
 	failures = append(failures, architectureBoundaryFailures(".")...)
@@ -57,6 +30,47 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println("repository documentation and path checks passed")
+}
+
+func documentAndPathFailures(root string) []string {
+	var failures []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == ".git" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		for _, forbidden := range []string{"/data/" + "workspace/", "/data/" + "home/"} {
+			if strings.Contains(text, forbidden) {
+				failures = append(failures, fmt.Sprintf("%s contains local path %q", rel, forbidden))
+			}
+		}
+		if strings.HasSuffix(rel, ".md") {
+			failures = append(failures, brokenLinks(path, text)...)
+		}
+		return nil
+	})
+	if err != nil {
+		failures = append(failures, err.Error())
+	}
+	return failures
 }
 
 func architectureBoundaryFailures(root string) []string {
@@ -216,7 +230,7 @@ func rootDataPlaneConstructionFailures(path, text string, file *ast.File, fset *
 			return true
 		}
 		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "New" {
+		if !ok || (selector.Sel.Name != "New" && selector.Sel.Name != "NewDirect") {
 			return true
 		}
 		identifier, ok := selector.X.(*ast.Ident)

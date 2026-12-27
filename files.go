@@ -146,7 +146,7 @@ func (f *Files) operations(op string, user SandboxUser, paths ...string) (fileOp
 	if err := validateUser(user, op); err != nil {
 		return nil, err
 	}
-	plane, err := f.sandbox.dataPlane(op)
+	plane, err := f.source.dataPlane(op)
 	if err != nil {
 		return nil, err
 	}

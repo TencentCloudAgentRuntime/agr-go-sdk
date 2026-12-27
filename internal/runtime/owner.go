@@ -9,13 +9,24 @@ import (
 
 // Owner serializes Sandbox lifecycle changes and owns the current generation.
 type Owner struct {
-	mu         sync.Mutex
-	lifecycle  gate
-	generation *Generation
-	closed     bool
+	mu           sync.Mutex
+	lifecycle    gate
+	generation   *Generation
+	closed       bool
+	closedReason string
 }
 
-func NewOwner(generation *Generation) *Owner { return &Owner{generation: generation} }
+func NewOwner(generation *Generation) *Owner {
+	return &Owner{generation: generation, closedReason: "SANDBOX_CLOSED"}
+}
+
+// NewOwnerWithClosedReason creates an Owner that reports closedReason when closed.
+func NewOwnerWithClosedReason(generation *Generation, closedReason string) *Owner {
+	if closedReason == "" {
+		closedReason = "SANDBOX_CLOSED"
+	}
+	return &Owner{generation: generation, closedReason: closedReason}
+}
 
 func (o *Owner) Lock(ctx context.Context) error { return o.lifecycle.acquire(ctx) }
 func (o *Owner) Unlock()                        { o.lifecycle.release() }
@@ -24,7 +35,7 @@ func (o *Owner) Generation(operation string) (*Generation, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed {
-		return nil, failure(model.Conflict, operation, "SANDBOX_CLOSED")
+		return nil, failure(model.Conflict, operation, o.closedReason)
 	}
 	if o.generation == nil {
 		return nil, failure(model.InstancePaused, operation, "INSTANCE_PAUSED")
@@ -39,7 +50,7 @@ func (o *Owner) Replace(generation *Generation) error {
 		if generation != nil {
 			_ = generation.Close()
 		}
-		return failure(model.Conflict, "Sandbox.Resume", "SANDBOX_CLOSED")
+		return failure(model.Conflict, "Sandbox.Resume", o.closedReason)
 	}
 	old := o.generation
 	o.generation = generation
