@@ -28,13 +28,21 @@ source-incompatible changes.
   Registry Actions, 12 Session/SessionSpace/Event Actions, and `StorageMount`
   Volume/VolumeTemplate fields to `stable` (50 stable Actions; 8 Experimental
   Volume/VolumeTemplate Actions remain patch-backed).
-- Propagated non-cancellation caller context values (such as `httptrace.ClientTrace`)
-  across runtime generation operations, and bounded-drained HTTP error/upload and
-  completed `Commands.Run` streams so HTTP/1.1 keep-alive connections return cleanly
-  to the idle pool.
+- Propagated caller deadlines and non-cancellation context values (such as
+  `httptrace.ClientTrace`) across runtime generation operations, and added
+  byte- and time-bounded draining for non-2xx HTTP/Connect responses, `Files.Write`
+  responses, and completed `Commands.Run`/`Start`/`Connect` streams so HTTP/1.1
+  and HTTP/2 keep-alive connections return cleanly to the idle pool.
 
 ### Fixed
 
+- Checked non-2xx HTTP status before waiting on the multipart upload pipe in
+  `Files.Write` so early 401/403/5xx responses on streaming HTTP/2 or slow
+  HTTP/1.1 uploads return the accurate HTTP error instead of `Unavailable` or
+  `DeadlineExceeded`, and bounded `Files.Write` JSON response decoding.
+- Stripped wrapped provider error details when mapping `context.Canceled` and
+  `context.DeadlineExceeded` from `SandboxTokenProvider`, and attributed startup
+  timeouts accurately in `Files.Watch` and `PTY.Open`.
 - Skipped `.git` worktree files in `internal/cmd/verifyrepo` so `make verify` runs
   cleanly inside linked Git worktrees.
 

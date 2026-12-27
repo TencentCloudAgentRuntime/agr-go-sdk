@@ -39,7 +39,7 @@ fmt-check:
 verify-contracts:
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/controlcontract verify
 	GOTOOLCHAIN=local $(GO) test ./internal/cmd/controlcontract
-	GOTOOLCHAIN=local $(GO) test . -run 'Test(ControlPlaneActionRegistryMatchesContract|OfficialControlPlaneCallsStayInsideActionContract|MetricsRegistryMatchesContract|ErrorCodesMatchContract|ProtoHashesMatchContract)'
+	GOTOOLCHAIN=local $(GO) test . -run 'Test(ControlPlaneActionRegistryMatchesContract|OfficialControlPlaneCallsStayInsideActionContract|CommonControlPlaneCallsStayInsideActionContract|MetricsRegistryMatchesContract|ErrorCodesMatchContract|ProtoHashesMatchContract)'
 
 sync-control-contract:
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/controlcontract sync --cli-dir "$(CLI_DIR)" --revision "$(CLI_REVISION)" --channel "$(CONTRACT_CHANNEL)"

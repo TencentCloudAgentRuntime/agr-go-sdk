@@ -177,6 +177,29 @@ remain private; requests cannot select another host. See the complete
 peer services only after their server contract, lifecycle, errors, tests, and cookbook journey
 are available. This repository does not publish placeholder services.
 
+`client.Volumes()` and `client.VolumeTemplates()` are **Experimental** while their control-plane
+schemas remain patch-backed. A Tool mount chooses one source: `StorageSource`, `ToolVolumeRef`, or
+`ToolVolumeTemplateRef`. Template reuse keys, including `${metadata.session_id}`, are sent
+unchanged. Deleting a Sandbox or Tool does not implicitly delete a standalone Volume; a retained
+template-derived Volume also requires explicit cleanup. See the
+[persistent Volume cookbook](examples/cookbook/09_persistent_volume/main.go).
+
+`client.SessionSpaces()` and `client.Sessions()` manage Session spaces, Sessions, and Events.
+Every Session is identified by `SessionRef{SpaceID, UserID, SessionID}`; the SDK never fills an
+implicit Space or User. JSON state, deltas, event metadata, extensions, and function payloads are
+validated as bounded JSON objects. Event append mutations are not retried. See the
+[Session and Events cookbook](examples/cookbook/10_session_events/main.go).
+
+`client.Registries()` manages Registry resources and Records. Records are always scoped through
+`client.Registries().Records(registryID)`; there is no implicit default Registry. Version IDs and
+labels use an explicit mutually exclusive selector. Descriptor and audit JSON is copied and
+bounded to 1 MiB. `Preview` is read-only, while `Sync` is an explicit mutation and is never
+retried. Registry sources include CUSTOM, MCP/A2A/AG-UI manual or URL-import content, inline
+Skill text, and `TAR_PACKAGE`. Skill archives use bounded streaming upload/download with local
+SHA-256 verification; short-lived pre-signed URLs remain internal and downloads are never
+extracted by the SDK. See the [Registry metadata cookbook](examples/cookbook/11_registry_records/main.go)
+and [Skill package cookbook](examples/cookbook/12_registry_skill_package/main.go).
+
 ## Direct runtime access with an existing token
 
 When an application already holds an `envd` host and instance token (for example from AGS
@@ -203,29 +226,6 @@ result, err := conn.Commands().Run(ctx, "/bin/sh", agr.CommandOptions{
 ```
 
 See the [direct connection cookbook](examples/cookbook/13_direct_connection/main.go).
-
-`client.Volumes()` and `client.VolumeTemplates()` are **Experimental** while their control-plane
-schemas remain patch-backed. A Tool mount chooses one source: `StorageSource`, `ToolVolumeRef`, or
-`ToolVolumeTemplateRef`. Template reuse keys, including `${metadata.session_id}`, are sent
-unchanged. Deleting a Sandbox or Tool does not implicitly delete a standalone Volume; a retained
-template-derived Volume also requires explicit cleanup. See the
-[persistent Volume cookbook](examples/cookbook/09_persistent_volume/main.go).
-
-`client.SessionSpaces()` and `client.Sessions()` manage Session spaces, Sessions, and Events.
-Every Session is identified by `SessionRef{SpaceID, UserID, SessionID}`; the SDK never fills an
-implicit Space or User. JSON state, deltas, event metadata, extensions, and function payloads are
-validated as bounded JSON objects. Event append mutations are not retried. See the
-[Session and Events cookbook](examples/cookbook/10_session_events/main.go).
-
-`client.Registries()` manages Registry resources and Records. Records are always scoped through
-`client.Registries().Records(registryID)`; there is no implicit default Registry. Version IDs and
-labels use an explicit mutually exclusive selector. Descriptor and audit JSON is copied and
-bounded to 1 MiB. `Preview` is read-only, while `Sync` is an explicit mutation and is never
-retried. Registry sources include CUSTOM, MCP/A2A/AG-UI manual or URL-import content, inline
-Skill text, and `TAR_PACKAGE`. Skill archives use bounded streaming upload/download with local
-SHA-256 verification; short-lived pre-signed URLs remain internal and downloads are never
-extracted by the SDK. See the [Registry metadata cookbook](examples/cookbook/11_registry_records/main.go)
-and [Skill package cookbook](examples/cookbook/12_registry_skill_package/main.go).
 
 ## Capabilities
 
@@ -306,7 +306,7 @@ Pre-1.0 releases use a single version track (`v0.x.y`) without separate `-previe
 or runtime feature toggles, environment variables, request headers, or Go build tags. Capabilities
 whose Cloud control-plane schema is still patch-backed are marked **Experimental** in GoDoc and
 tracked in `contracts/control-plane.json`; the release gate rejects `v1.0.0` and later tags until
-all remaining experimental Actions are promoted to the stable base API.
+all remaining experimental Actions or fields are promoted to the stable base API.
 
 See the [Architecture](ARCHITECTURE.md), [Cookbook](examples/cookbook/README.md),
 [Security Policy](SECURITY.md), and [Contributing Guide](CONTRIBUTING.md).

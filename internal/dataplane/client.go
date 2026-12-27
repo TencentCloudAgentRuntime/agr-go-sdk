@@ -8,12 +8,19 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strings"
+	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 	filesystemconnect "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/gen/filesystem/filesystemconnect"
 	processconnect "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/gen/process/processconnect"
+)
+
+const (
+	drainBodyLimit   int64 = 4096
+	drainBodyTimeout       = 100 * time.Millisecond
 )
 
 // AccessTokenSource obtains connection material for one Sandbox generation.
@@ -71,15 +78,17 @@ type Client struct {
 // New creates a private wire client. The caller owns lifecycle cancellation;
 // Client owns only immutable connection material.
 func New(baseURL, accessToken string, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
+	client := &http.Client{}
+	if httpClient != nil {
+		*client = *httpClient
 	}
+	client.Transport = wrapTransport(client.Transport)
 	return &Client{
 		baseURL:     baseURL,
 		accessToken: accessToken,
-		httpClient:  httpClient,
-		filesystem:  filesystemconnect.NewFilesystemClient(httpClient, baseURL, connect.WithProtoJSON()),
-		process:     processconnect.NewProcessClient(httpClient, baseURL, connect.WithProtoJSON()),
+		httpClient:  client,
+		filesystem:  filesystemconnect.NewFilesystemClient(client, baseURL, connect.WithProtoJSON()),
+		process:     processconnect.NewProcessClient(client, baseURL, connect.WithProtoJSON()),
 	}
 }
 
@@ -92,6 +101,7 @@ func NewDirect(baseURL, accessToken string, tokenProvider func(context.Context) 
 		*client = *httpClient
 	}
 	client.Timeout = 0
+	client.Transport = wrapTransport(client.Transport)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -103,6 +113,70 @@ func NewDirect(baseURL, accessToken string, tokenProvider func(context.Context) 
 		filesystem:    filesystemconnect.NewFilesystemClient(client, baseURL, connect.WithProtoJSON()),
 		process:       processconnect.NewProcessClient(client, baseURL, connect.WithProtoJSON()),
 	}
+}
+
+type drainTransport struct {
+	base http.RoundTripper
+}
+
+func wrapTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if _, ok := base.(*drainTransport); ok {
+		return base
+	}
+	return &drainTransport{base: base}
+}
+
+func (t *drainTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	reqCtx, cancel := context.WithCancel(req.Context())
+	resp, err := t.base.RoundTrip(req.WithContext(reqCtx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if resp == nil || resp.Body == nil {
+		cancel()
+		return resp, nil
+	}
+	drainOnClose := resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices
+	resp.Body = &boundedBody{
+		ReadCloser:   resp.Body,
+		cancel:       cancel,
+		drainOnClose: drainOnClose,
+	}
+	return resp, nil
+}
+
+type boundedBody struct {
+	io.ReadCloser
+	cancel       context.CancelFunc
+	drainOnClose bool
+	once         sync.Once
+	closeErr     error
+}
+
+func (b *boundedBody) drainAndClose() error {
+	b.once.Do(func() {
+		timer := time.AfterFunc(drainBodyTimeout, b.cancel)
+		_, _ = io.Copy(io.Discard, io.LimitReader(b.ReadCloser, drainBodyLimit))
+		timer.Stop()
+		b.closeErr = b.ReadCloser.Close()
+		b.cancel()
+	})
+	return b.closeErr
+}
+
+func (b *boundedBody) Close() error {
+	if b.drainOnClose {
+		return b.drainAndClose()
+	}
+	b.once.Do(func() {
+		b.closeErr = b.ReadCloser.Close()
+		b.cancel()
+	})
+	return b.closeErr
 }
 
 // NormalizeUser maps the SDK's empty/default identity to the runtime username.
@@ -146,8 +220,11 @@ func (c *Client) resolveToken(ctx context.Context) (string, error) {
 		}
 		token, err := c.tokenProvider(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return "", err
+			if errors.Is(err, context.Canceled) {
+				return "", context.Canceled
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return "", context.DeadlineExceeded
 			}
 			return "", authError("TOKEN_PROVIDER_FAILED")
 		}
@@ -169,11 +246,11 @@ func (c *Client) resolveToken(ctx context.Context) (string, error) {
 }
 
 func validAccessToken(token string) bool {
-	if strings.TrimSpace(token) == "" {
+	if token == "" {
 		return false
 	}
 	for i := 0; i < len(token); i++ {
-		if token[i] < 0x20 || token[i] == 0x7f {
+		if token[i] <= 0x20 || token[i] >= 0x7f {
 			return false
 		}
 	}

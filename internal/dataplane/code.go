@@ -131,7 +131,7 @@ func (c *Client) openCode(ctx context.Context, requestPath string, body []byte) 
 		return nil, err
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		drainAndClose(response.Body)
+		_ = response.Body.Close()
 		return nil, httpError(response.StatusCode)
 	}
 	return response.Body, nil

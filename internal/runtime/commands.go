@@ -416,6 +416,12 @@ func (t *nativeCommandTransport) receive() (model.CommandEvent, error) {
 		case dataplane.ProcessPTY:
 			return model.CommandEvent{}, failure(model.Protocol, "Command.events", "COMMAND_OUTPUT_INVALID")
 		case dataplane.ProcessEnd:
+			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
+			// connections return cleanly to the idle pool, bounded so a peer that
+			// keeps the stream open after ProcessEnd cannot hang delivery.
+			drainTimer := time.AfterFunc(100*time.Millisecond, t.finish)
+			_, _ = t.stream.Recv()
+			drainTimer.Stop()
 			reason := "UNKNOWN"
 			if event.Exit.Exited {
 				reason = "EXITED"

@@ -41,21 +41,17 @@ type WatchHandle[E any] struct {
 func StartWatch[E any](g *Generation, ctx context.Context, root string, options model.WatchOptions, mapper WatchMapper[E]) (out *WatchHandle[E], err error) {
 	streamCtx, cancel, started := g.requestOperation(ctx)
 	defer func() {
-		if err != nil {
-			if cause := context.Cause(g.lifetime); cause != nil {
-				err = cause
-			}
-			err = normalize("Files.Watch", err)
+		if out == nil {
+			err = operationError(streamCtx, "Files.Watch", err)
+			cancel()
 		}
 	}()
 	stream, err := g.wire.StartWatch(streamCtx, root, options.Recursive, options.IncludeEntry, options.User)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	random := make([]byte, 16)
 	if _, err = rand.Read(random); err != nil {
-		cancel()
 		_ = stream.Close()
 		return nil, err
 	}

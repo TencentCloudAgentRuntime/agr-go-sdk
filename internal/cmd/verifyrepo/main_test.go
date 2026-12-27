@@ -58,16 +58,28 @@ func Request[T any](*Client, *T, string) {}
 }
 
 func TestPrivateWireBoundaryRejectsRootConnectionMaterial(t *testing.T) {
-	root := t.TempDir()
-	writeFixture(t, root, "runtime.go", `package agr
+	t.Run("endpoint and dataplane.New", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "runtime.go", `package agr
 import wire "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/dataplane"
 var _ = wire.New("https://49983-instance.region.tencentags.com", "token", nil)
+`)
+		failures := privateWireBoundaryFailures(root)
+		if !containsFailure(failures, "runtime endpoint outside internal/dataplane") || !containsFailure(failures, "constructs a raw data-plane client") {
+			t.Fatalf("failures = %v", failures)
+		}
+	})
+	t.Run("dataplane.NewDirect alone", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "direct.go", `package agr
+import wire "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/dataplane"
 var _ = wire.NewDirect("https://example.invalid", "token", nil, nil)
 `)
-	failures := privateWireBoundaryFailures(root)
-	if !containsFailure(failures, "runtime endpoint outside internal/dataplane") || !containsFailure(failures, "constructs a raw data-plane client") {
-		t.Fatalf("failures = %v", failures)
-	}
+		failures := privateWireBoundaryFailures(root)
+		if !containsFailure(failures, "constructs a raw data-plane client") {
+			t.Fatalf("NewDirect failure missing: %v", failures)
+		}
+	})
 }
 
 func TestDocumentAndPathChecksSkipWorktreeGitFile(t *testing.T) {

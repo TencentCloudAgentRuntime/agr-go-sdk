@@ -12,8 +12,9 @@
 
 建议按应用或组件逐个迁移。不要在同一个 Go 二进制中同时链接 `ags-go-sdk` 和
 `agr-go-sdk`：两个 module 都会向 `protoregistry.GlobalFiles` 注册上游
-`tool/process/process.proto`，程序启动初始化阶段即会 panic，无法按功能在单进程内
-分批混用。也不要混用两个 module 的句柄、生成消息、凭证或数据面 Client。
+`tool/filesystem/filesystem.proto` 与 `tool/process/process.proto`，程序启动初始化
+阶段即会 panic，无法按功能在单进程内分批混用。也不要混用两个 module 的句柄、生成
+消息、凭证或数据面 Client。
 
 ## Module 与包路径
 

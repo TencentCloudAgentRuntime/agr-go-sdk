@@ -169,6 +169,27 @@ WebSocket handle。访问 Token、目标 authority 和 affinity 状态不进入�
 `Client` 的边界有意大于 Sandbox。后续一级资源只有在服务契约、生命周期、错误、测试和
 Cookbook 用户旅程齐备后才会作为同级服务加入；仓库不发布占位服务。
 
+`client.Volumes()` 和 `client.VolumeTemplates()` 当前处于 **Experimental** 阶段（对应
+控制面 schema 仍依赖 patch）。一个 Tool mount 只能选择 `StorageSource`、`ToolVolumeRef` 或
+`ToolVolumeTemplateRef` 中的一种来源。`${metadata.session_id}` 等模板复用键会原样发送。
+删除 Sandbox 或 Tool 不会隐式删除独立 Volume；Retain 策略产生的 Volume 也需要显式清理。
+完整流程见 [持久卷 Cookbook](examples/cookbook/09_persistent_volume/main.go)。
+
+`client.SessionSpaces()` 和 `client.Sessions()` 管理 Session 空间、Session 和 Event。
+调用方必须使用 `SessionRef{SpaceID, UserID, SessionID}` 标识 Session，SDK 不补全默认
+Space 或 User。CustomState、StateDelta、事件 Metadata、Extensions 和函数载荷必须是有界
+JSON 对象。SDK 不重试 AppendEvent。完整流程见
+[Session 与 Event Cookbook](examples/cookbook/10_session_events/main.go)。
+
+`client.Registries()` 管理 Registry 和 Record。Record 必须通过
+`client.Registries().Records(registryID)` 绑定明确的 Registry，不存在隐式默认 Registry。
+Version ID 与 Label 使用互斥选择器。描述符和审计 JSON 会被复制并限制在 1 MiB 内。
+`Preview` 是只读操作，`Sync` 是显式 mutation，SDK 不自动重试。Registry 支持 CUSTOM、
+MCP/A2A/AG-UI 的 MANUAL 或 URL_IMPORT、内联 Skill 文本和 `TAR_PACKAGE`。Skill 包通过
+有界流式接口上传和下载，并在本地校验 SHA-256；短期预签名 URL 始终留在 SDK 内部，SDK
+不会解压下载内容。完整流程见 [Registry 元数据 Cookbook](examples/cookbook/11_registry_records/main.go)
+和 [Skill 包 Cookbook](examples/cookbook/12_registry_skill_package/main.go)。
+
 ## 已有 Token 直连数据面
 
 如果应用已经持有运行中沙箱的 `envd` 域名和实例 Token（例如调用 AGS
@@ -194,27 +215,6 @@ result, err := conn.Commands().Run(ctx, "/bin/sh", agr.CommandOptions{
 ```
 
 完整示例见 [直连数据面 Cookbook](examples/cookbook/13_direct_connection/main.go)。
-
-`client.Volumes()` 和 `client.VolumeTemplates()` 当前处于 **Experimental** 阶段（对应
-控制面 schema 仍依赖 patch）。一个 Tool mount 只能选择 `StorageSource`、`ToolVolumeRef` 或
-`ToolVolumeTemplateRef` 中的一种来源。`${metadata.session_id}` 等模板复用键会原样发送。
-删除 Sandbox 或 Tool 不会隐式删除独立 Volume；Retain 策略产生的 Volume 也需要显式清理。
-完整流程见 [持久卷 Cookbook](examples/cookbook/09_persistent_volume/main.go)。
-
-`client.SessionSpaces()` 和 `client.Sessions()` 管理 Session 空间、Session 和 Event。
-调用方必须使用 `SessionRef{SpaceID, UserID, SessionID}` 标识 Session，SDK 不补全默认
-Space 或 User。CustomState、StateDelta、事件 Metadata、Extensions 和函数载荷必须是有界
-JSON 对象。SDK 不重试 AppendEvent。完整流程见
-[Session 与 Event Cookbook](examples/cookbook/10_session_events/main.go)。
-
-`client.Registries()` 管理 Registry 和 Record。Record 必须通过
-`client.Registries().Records(registryID)` 绑定明确的 Registry，不存在隐式默认 Registry。
-Version ID 与 Label 使用互斥选择器。描述符和审计 JSON 会被复制并限制在 1 MiB 内。
-`Preview` 是只读操作，`Sync` 是显式 mutation，SDK 不自动重试。Registry 支持 CUSTOM、
-MCP/A2A/AG-UI 的 MANUAL 或 URL_IMPORT、内联 Skill 文本和 `TAR_PACKAGE`。Skill 包通过
-有界流式接口上传和下载，并在本地校验 SHA-256；短期预签名 URL 始终留在 SDK 内部，SDK
-不会解压下载内容。完整流程见 [Registry 元数据 Cookbook](examples/cookbook/11_registry_records/main.go)
-和 [Skill 包 Cookbook](examples/cookbook/12_registry_skill_package/main.go)。
 
 ## 能力
 

@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -17,16 +19,23 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() (err error) {
 	host := os.Getenv("AGR_SANDBOX_HOST")
 	initialToken := os.Getenv("AGR_SANDBOX_TOKEN")
 	if host == "" || initialToken == "" {
-		log.Fatal("AGR_SANDBOX_HOST and AGR_SANDBOX_TOKEN are required")
+		return errors.New("AGR_SANDBOX_HOST and AGR_SANDBOX_TOKEN are required")
 	}
 
 	// Force IPv4 dialing only for this sandbox HTTP client without changing
 	// http.DefaultTransport or disabling TLS SNI / certificate verification.
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
 	transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp4", addr)
 	}
@@ -45,26 +54,35 @@ func main() {
 		HTTPClient: httpClient,
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	defer conn.Close() // Local streams only; does not modify the remote sandbox or close transport.
+	defer func() {
+		err = errors.Join(err, conn.Close())
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	info, err := conn.Files().Write(ctx, "/tmp/direct-demo.txt", strings.NewReader("hello direct runtime"), agr.WriteOptions{})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		_ = conn.Files().Remove(cleanup, info.Path, agr.RemoveOptions{})
+	}()
+
 	text, err := conn.Files().ReadText(ctx, info.Path, agr.ReadOptions{}, 1024)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	result, err := conn.Commands().Run(ctx, "/bin/sh", agr.CommandOptions{
 		Args: []string{"-c", "printf 'direct-ok'"},
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	log.Printf("file=%s content=%q exit=%d stdout=%s", info.Path, text, result.ExitCode, result.Stdout)
+	fmt.Printf("file=%s content=%q exit=%d stdout=%s\n", info.Path, text, result.ExitCode, result.Stdout)
+	return nil
 }

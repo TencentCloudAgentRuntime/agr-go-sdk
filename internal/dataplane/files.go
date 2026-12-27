@@ -53,11 +53,13 @@ func (c *Client) ReadFile(ctx context.Context, path, user string) (io.ReadCloser
 		return nil, err
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		drainAndClose(response.Body)
+		_ = response.Body.Close()
 		return nil, httpError(response.StatusCode)
 	}
 	return response.Body, nil
 }
+
+const maxWriteFileResponseBytes int64 = 1 << 20
 
 // WriteFile streams a multipart upload and returns normalized metadata.
 func (c *Client) WriteFile(ctx context.Context, path string, body io.Reader, user string) (FileInfo, error) {
@@ -74,6 +76,8 @@ func (c *Client) WriteFile(ctx context.Context, path string, body io.Reader, use
 		return FileInfo{}, err
 	}
 	pipeReader, pipeWriter := io.Pipe()
+	stopPipe := context.AfterFunc(ctx, func() { _ = pipeReader.Close() })
+	defer stopPipe()
 	multipartWriter := multipart.NewWriter(pipeWriter)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), pipeReader)
 	if err != nil {
@@ -99,19 +103,21 @@ func (c *Client) WriteFile(ctx context.Context, path string, body io.Reader, use
 		_ = pipeReader.Close()
 		return FileInfo{}, err
 	}
-	defer drainAndClose(response.Body)
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		_ = pipeReader.Close()
+		_ = response.Body.Close()
+		return FileInfo{}, httpError(response.StatusCode)
+	}
+	defer drainResponseBody(response.Body)
 	if copyErr := <-copyDone; copyErr != nil {
 		return FileInfo{}, copyErr
-	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return FileInfo{}, httpError(response.StatusCode)
 	}
 	var entries []struct {
 		Name string  `json:"name"`
 		Type *string `json:"type"`
 		Path string  `json:"path"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&entries); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxWriteFileResponseBytes)).Decode(&entries); err != nil {
 		return FileInfo{}, err
 	}
 	if len(entries) == 0 {
@@ -189,11 +195,15 @@ func (c *Client) RemoveFile(ctx context.Context, path, user string) error {
 	return wrapWireError(err)
 }
 
-func drainAndClose(body io.ReadCloser) {
+func drainResponseBody(body io.ReadCloser) {
 	if body == nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, 4096))
+	if bounded, ok := body.(*boundedBody); ok {
+		_ = bounded.drainAndClose()
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, drainBodyLimit))
 	_ = body.Close()
 }
 

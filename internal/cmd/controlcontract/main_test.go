@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,6 +267,70 @@ func TestReleaseChannelEnforcesSingleTrackAndV1GraduationGate(t *testing.T) {
 	}
 	if _, err := releaseChannel("v0.2.0-preview.1", stableRouting); err == nil || !strings.Contains(err.Error(), "single-track semver") {
 		t.Fatalf("prerelease preview tag was accepted for stable routing: %v", err)
+	}
+}
+
+func TestRunReleaseCheckAlwaysVerifiesPreviewSnapshotOnStableOnlyRegistry(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	routing, err := readRouting(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range routing.Actions {
+		routing.Actions[i].Maturity = stableChannel
+	}
+	routing.PreviewFields = []fieldMaturity{}
+
+	effective, err := os.ReadFile(filepath.Join(repoRoot, contractPath(routing, previewChannel, "effective.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewManifestBytes, err := os.ReadFile(filepath.Join(repoRoot, contractPath(routing, previewChannel, "MANIFEST.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stableManifest manifest
+	if err := json.Unmarshal(previewManifestBytes, &stableManifest); err != nil {
+		t.Fatal(err)
+	}
+	stableManifest.SourceChannel = stableChannel
+	stableManifest.PreviewFields = []fieldMaturity{}
+	for i := range stableManifest.Actions {
+		stableManifest.Actions[i].Maturity = stableChannel
+	}
+	stableManifestBytes, err := marshalFile(stableManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	routingBytes, err := marshalFile(routing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(filepath.Join(tmp, routingFile), routingBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(filepath.Join(tmp, contractPath(routing, stableChannel, "effective.json")), effective); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(filepath.Join(tmp, contractPath(routing, stableChannel, "MANIFEST.json")), stableManifestBytes); err != nil {
+		t.Fatal(err)
+	}
+	// Write a corrupt preview snapshot; v1.0.0 release-check must still verify preview/ and reject it.
+	if err := writeAtomic(filepath.Join(tmp, contractPath(routing, previewChannel, "effective.json")), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(filepath.Join(tmp, contractPath(routing, previewChannel, "MANIFEST.json")), previewManifestBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	err = run([]string{"release-check", "--root", tmp, "--version", "v1.0.0"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "preview effective snapshot SHA-256") {
+		t.Fatalf("release-check v1.0.0 with corrupt preview = %v, want preview SHA-256 failure", err)
+	}
+	if err := run([]string{"current-channel"}, io.Discard); err == nil || !strings.Contains(err.Error(), "unknown subcommand") {
+		t.Fatalf("removed current-channel subcommand error = %v", err)
 	}
 }
 

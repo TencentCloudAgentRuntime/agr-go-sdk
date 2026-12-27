@@ -74,6 +74,13 @@ type valueContext struct {
 	values context.Context
 }
 
+func (c valueContext) Deadline() (time.Time, bool) {
+	if c.values != nil {
+		return c.values.Deadline()
+	}
+	return c.Context.Deadline()
+}
+
 func (c valueContext) Value(key any) any {
 	if v := c.Context.Value(key); v != nil {
 		return v
@@ -85,10 +92,13 @@ func (c valueContext) Value(key any) any {
 }
 
 func (g *Generation) operation(ctx context.Context) (context.Context, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Make the generation the direct parent so Close synchronously invalidates
 	// every delivered handle before returning. The caller context is the
 	// secondary cancellation source and never outlives the generation, while
-	// non-cancellation caller values (such as httptrace) remain visible.
+	// caller deadlines and values (such as httptrace) remain visible.
 	child, cancel := context.WithCancelCause(g.lifetime)
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	if cause := context.Cause(ctx); cause != nil {

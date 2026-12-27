@@ -22,7 +22,7 @@ key or a Sandbox instance token. `AGS_E2E_CONTROL_ENDPOINT` optionally overrides
 Cloud endpoint for an authorized test environment; omit it for the public endpoint.
 
 The suite is serial (`-p=1`). Each stable journey creates at most five Sandboxes, one uniquely
-named Tool, and one uniquely named Deployment. The Preview persistent-Volume journey creates one
+named Tool, and one uniquely named Deployment. The Experimental persistent-Volume journey creates one
 additional bootstrap Tool/Sandbox to initialize and later remove its dedicated COS prefix or CFS subpath. Every
 journey registers independent cleanup for each accepted creation. Cleanup sends Delete and polls
 until the control plane reports
@@ -63,7 +63,7 @@ go test -v -count=1 -run '^TestToolCursorAndPreCacheCloudJourney$' .
 The minimal environment for that command is `AGS_E2E=1`, the two Tencent Cloud secret variables,
 `AGS_E2E_REGION`, `AGS_E2E_PRECACHE_IMAGE`, and `AGS_E2E_PRECACHE_REGISTRY_TYPE`.
 
-The Preview persistent-Volume journey always runs in `ap-guangzhou`; it does not use
+The Experimental persistent-Volume journey always runs in `ap-guangzhou`; it does not use
 `AGS_E2E_REGION`. Configure exactly one reviewed storage fixture:
 
 ```bash
@@ -101,7 +101,7 @@ that Stop triggers the service's delete-on-Sandbox-deletion behavior.
 Missing or ambiguous fixture variables fail before any network request instead of selecting an
 existing resource from List.
 
-The Preview Session journey always runs in `ap-shanghai` and needs no Tool or storage fixture.
+The Session journey always runs in `ap-shanghai` and needs no Tool or storage fixture.
 Its minimal environment is `AGS_E2E=1` and the two Tencent Cloud secret variables:
 
 ```bash
@@ -114,7 +114,7 @@ Space/User identities. It verifies CustomState, StateDelta, structured Event con
 Author/AfterTimestamp filtering, pagination, updates, isolation, and consistent EventCount. It
 deletes only those Sessions, then their SessionSpaces, and confirms each resource is NotFound.
 
-The Preview Registry journey always targets `ap-shanghai` and needs no Tool or storage fixture.
+The Registry journey always targets `ap-shanghai` and needs no Tool or storage fixture.
 Its minimal environment is `AGS_E2E=1` and the two Tencent Cloud secret variables:
 
 ```bash

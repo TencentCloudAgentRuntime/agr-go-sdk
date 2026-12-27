@@ -14,9 +14,10 @@ not a source-compatible release of `ags-go-sdk`.
 
 Migrate one application or component at a time. Do not link both `ags-go-sdk`
 and `agr-go-sdk` into the same Go binary: both register the upstream
-`tool/process/process.proto` protobuf descriptor in `protoregistry.GlobalFiles`,
-causing an init-time panic before any request runs. Do not mix handles,
-generated messages, credentials, or data-plane clients from the two modules.
+`tool/filesystem/filesystem.proto` and `tool/process/process.proto` protobuf
+descriptors in `protoregistry.GlobalFiles`, causing an init-time panic before
+any request runs. Do not mix handles, generated messages, credentials, or
+data-plane clients from the two modules.
 
 ## Module and package
 

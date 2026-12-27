@@ -116,7 +116,7 @@ func main() {
 
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: controlcontract <sync|verify|release-check|current-channel> [flags]")
+		return errors.New("usage: controlcontract <sync|verify|release-check> [flags]")
 	}
 	switch args[0] {
 	case "sync":
@@ -125,10 +125,8 @@ func run(args []string, stdout io.Writer) error {
 		return runVerify(args[1:], stdout)
 	case "release-check":
 		return runReleaseCheck(args[1:], stdout)
-	case "current-channel":
-		return runCurrentChannel(args[1:], stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (allowed: sync, verify, release-check, current-channel)", args[0])
+		return fmt.Errorf("unknown subcommand %q (allowed: sync, verify, release-check)", args[0])
 	}
 }
 
@@ -424,18 +422,16 @@ func runReleaseCheck(args []string, stdout io.Writer) error {
 	if err := compareImplementationRoutes(routing); err != nil {
 		return err
 	}
-	selected, err := verifyChannel(*root, channel, routing, io.Discard)
+	stable, err := verifyChannel(*root, stableChannel, routing, io.Discard)
 	if err != nil {
 		return err
 	}
-	if channel == previewChannel {
-		stable, err := verifyChannel(*root, stableChannel, routing, io.Discard)
-		if err != nil {
-			return err
-		}
-		if err := validatePreviewSuperset(stable, selected, routing.PreviewFields); err != nil {
-			return err
-		}
+	preview, err := verifyChannel(*root, previewChannel, routing, io.Discard)
+	if err != nil {
+		return err
+	}
+	if err := validatePreviewSuperset(stable, preview, routing.PreviewFields); err != nil {
+		return err
 	}
 	if channel == previewChannel {
 		fmt.Fprintf(stdout, "%s is eligible for single-track pre-1.0 release (includes preview contract capabilities)\n", *version)
@@ -461,28 +457,6 @@ func releaseChannel(version string, routing routingContract) (string, error) {
 		return "", errors.New("v1+ release cannot contain preview actions or fields; promote them to stable before tagging")
 	}
 	return stableChannel, nil
-}
-
-func runCurrentChannel(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("current-channel", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	root := fs.String("root", ".", "agr-go-sdk repository root")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("current-channel accepts no positional arguments")
-	}
-	routing, err := readRouting(*root)
-	if err != nil {
-		return err
-	}
-	channel := stableChannel
-	if hasPreviewCapabilities(routing) {
-		channel = previewChannel
-	}
-	fmt.Fprintln(stdout, channel)
-	return nil
 }
 
 func hasPreviewCapabilities(routing routingContract) bool {

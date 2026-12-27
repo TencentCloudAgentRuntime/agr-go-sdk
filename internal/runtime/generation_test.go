@@ -76,3 +76,47 @@ func TestDirectGenerationAndOwnerReportConnectionClosed(t *testing.T) {
 		t.Fatalf("owner.Generation after direct Close = %#v", err)
 	}
 }
+
+func TestOperationPropagatesDeadlineAndHandlesNilContext(t *testing.T) {
+	generation := NewGeneration(nil, 0)
+	wantDeadline := time.Now().Add(5 * time.Second).Truncate(time.Millisecond)
+	caller, cancel := context.WithDeadline(context.Background(), wantDeadline)
+	defer cancel()
+
+	opCtx, finish := generation.operation(caller)
+	defer finish()
+	gotDeadline, ok := opCtx.Deadline()
+	if !ok || !gotDeadline.Equal(wantDeadline) {
+		t.Fatalf("Deadline() = (%v, %v), want (%v, true)", gotDeadline, ok, wantDeadline)
+	}
+
+	// Nil context must not panic.
+	//nolint:staticcheck // intentionally testing defensive nil handling
+	nilOp, nilFinish := generation.operation(nil)
+	defer nilFinish()
+	if nilOp.Err() != nil {
+		t.Fatalf("operation(nil).Err() = %v", nilOp.Err())
+	}
+}
+
+func TestStartWatchAttributesRequestTimeout(t *testing.T) {
+	generation := NewDirectGeneration(DirectConfig{
+		BaseURL: "https://runtime.invalid",
+		TokenProvider: func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			// Return a non-context error after RequestTimeout expires; StartWatch
+			// must still attribute the failure to DeadlineExceeded.
+			return "", errors.New("provider failed after timeout")
+		},
+		RequestTimeout: 50 * time.Millisecond,
+	})
+	defer generation.Close()
+
+	_, err := StartWatch(generation, context.Background(), "/workspace", model.WatchOptions{}, WatchMapper[model.FileEvent]{
+		Event: func(e model.FileEvent) model.FileEvent { return e },
+	})
+	var failure *model.Error
+	if !errors.As(err, &failure) || failure.Code != model.DeadlineExceeded {
+		t.Fatalf("StartWatch RequestTimeout error = %#v, want DeadlineExceeded", err)
+	}
+}

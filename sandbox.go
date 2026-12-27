@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -163,7 +164,7 @@ func NewSandboxConnection(opts SandboxConnectionOptions) (*SandboxConnection, er
 		return nil, err
 	}
 	provider := opts.TokenProvider
-	if fn, ok := provider.(SandboxTokenProviderFunc); ok && fn == nil {
+	if isNilTokenProvider(provider) {
 		provider = nil
 	}
 	hasStatic := opts.AccessToken != ""
@@ -204,10 +205,20 @@ func NewSandboxConnection(opts SandboxConnectionOptions) (*SandboxConnection, er
 }
 
 // Files returns the filesystem service bound to this direct connection.
-func (c *SandboxConnection) Files() *Files { return c.files }
+func (c *SandboxConnection) Files() *Files {
+	if c == nil || c.files == nil {
+		return &Files{source: c}
+	}
+	return c.files
+}
 
 // Commands returns the process service bound to this direct connection.
-func (c *SandboxConnection) Commands() *Commands { return c.commands }
+func (c *SandboxConnection) Commands() *Commands {
+	if c == nil || c.commands == nil {
+		return &Commands{source: c}
+	}
+	return c.commands
+}
 
 // Close idempotently releases local stream handles owned by this connection
 // without modifying the remote sandbox or closing a caller-supplied HTTP transport.
@@ -318,15 +329,28 @@ func validDirectPort(port string) bool {
 }
 
 func validDirectToken(token string) bool {
-	if strings.TrimSpace(token) == "" {
+	if token == "" {
 		return false
 	}
 	for i := 0; i < len(token); i++ {
-		if token[i] < 0x20 || token[i] == 0x7f {
+		if token[i] <= 0x20 || token[i] >= 0x7f {
 			return false
 		}
 	}
 	return true
+}
+
+func isNilTokenProvider(provider SandboxTokenProvider) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Ptr, reflect.Func, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 // ID returns the immutable remote identity.
@@ -501,6 +525,13 @@ func (s *Sandbox) isClosed() bool { return s.owner.IsClosed() }
 // filesystem enforcement belongs to the runtime.
 type Files struct{ source dataPlaneProvider }
 
+func (f *Files) dataPlane(op string) (dataPlane, error) {
+	if f == nil || f.source == nil {
+		return nil, codeError(Conflict, op, "CONNECTION_CLOSED")
+	}
+	return f.source.dataPlane(op)
+}
+
 // Read opens a streamed response for a nonempty path. Close the returned reader even after a
 // partial read; its context and sandbox generation govern its lifetime.
 func (f *Files) Read(ctx context.Context, path string, opts ReadOptions) (io.ReadCloser, error) {
@@ -510,7 +541,7 @@ func (f *Files) Read(ctx context.Context, path string, opts ReadOptions) (io.Rea
 	if err := validateUser(opts.User, "Files.Read"); err != nil {
 		return nil, err
 	}
-	p, e := f.source.dataPlane("Files.Read")
+	p, e := f.dataPlane("Files.Read")
 	if e != nil {
 		return nil, e
 	}
@@ -559,7 +590,7 @@ func (f *Files) Write(ctx context.Context, path string, body io.Reader, opts Wri
 	if err := validateUser(opts.User, "Files.Write"); err != nil {
 		return FileInfo{}, err
 	}
-	p, e := f.source.dataPlane("Files.Write")
+	p, e := f.dataPlane("Files.Write")
 	if e != nil {
 		return FileInfo{}, e
 	}
@@ -581,7 +612,7 @@ func (f *Files) List(ctx context.Context, path string, opts FileListOptions) ([]
 	if opts.Depth == 0 {
 		opts.Depth = 1
 	}
-	p, e := f.source.dataPlane("Files.List")
+	p, e := f.dataPlane("Files.List")
 	if e != nil {
 		return nil, e
 	}
@@ -601,7 +632,7 @@ func (f *Files) Watch(ctx context.Context, path string, opts WatchOptions) (*Wat
 	if err := validateUser(opts.User, "Files.Watch"); err != nil {
 		return nil, err
 	}
-	p, e := f.source.dataPlane("Files.Watch")
+	p, e := f.dataPlane("Files.Watch")
 	if e != nil {
 		return nil, e
 	}
@@ -631,6 +662,13 @@ func (h *WatchHandle) Close() error { return h.inner.Close() }
 // Commands executes runtime processes without automatic replay of command side effects.
 type Commands struct{ source dataPlaneProvider }
 
+func (c *Commands) dataPlane(op string) (dataPlane, error) {
+	if c == nil || c.source == nil {
+		return nil, codeError(Conflict, op, "CONNECTION_CLOSED")
+	}
+	return c.source.dataPlane(op)
+}
+
 // Run executes one required runtime command and returns bounded stdout/stderr plus exit code.
 // Nonzero process exit is data, not a transport error. There is no automatic command replay;
 // cancellation does not prove remote termination.
@@ -644,7 +682,7 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandOptions)
 	if err := validateUser(opts.User, "Commands.Run"); err != nil {
 		return CommandResult{}, err
 	}
-	p, e := c.source.dataPlane("Commands.Run")
+	p, e := c.dataPlane("Commands.Run")
 	if e != nil {
 		return CommandResult{}, e
 	}
