@@ -147,3 +147,18 @@ invalidation. Keeping the Tool IDs separate avoids claiming that an arbitrary cu
 provides the Code service on port 49999. A separate default-shortcut journey proves the
 environment-backed entrance. The 30-second creation boundary has its own resource and cleanup
 path.
+
+To run only the direct `SandboxConnection` journey (acquiring real instance tokens via Cloud
+`AcquireSandboxInstanceToken`, enforcing IPv4-only `tcp4` dialing with Host/TLS SNI verification,
+exercising `Files()` and `Commands()`, testing 401 -> token rotation, and verifying connection
+pool reuse against the real gateway):
+
+```bash
+cd test
+AGS_E2E=1 go test -v -count=1 -run '^TestDirectSandboxConnectionCloudJourney$' .
+```
+
+Its minimal environment is `AGS_E2E=1`, the two Tencent Cloud secret variables, `AGS_E2E_REGION`,
+and `AGS_E2E_TOOL_ID` (plus optional `TENCENTCLOUD_TOKEN`, `AGS_E2E_CONTROL_ENDPOINT`, and
+`AGR_SANDBOX_DOMAIN`). It creates one owned Sandbox and confirms `STOPPED` or `NOT_FOUND` on
+cleanup.

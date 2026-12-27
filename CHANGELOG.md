@@ -15,8 +15,9 @@ source-incompatible changes.
   preserved Host, TLS SNI, and certificate verification). Exposes `Files()` and
   `Commands()` without Cloud API calls, readiness probes, resume, or lifetime
   extension, and reuses the underlying HTTP connection pool across token rotations.
-- Cookbook example `examples/cookbook/13_direct_connection` demonstrating IPv4-only
-  direct runtime access and token rotation.
+- Cookbook example `examples/cookbook/13_direct_connection` and opt-in real Cloud
+  E2E journey `TestDirectSandboxConnectionCloudJourney` demonstrating IPv4-only
+  direct runtime access, 401 token rotation, and connection pool reuse.
 
 ### Changed
 
