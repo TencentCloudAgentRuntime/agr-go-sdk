@@ -8,21 +8,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"connectrpc.com/connect"
 	filesystemconnect "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/gen/filesystem/filesystemconnect"
 	processconnect "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/gen/process/processconnect"
-)
-
-const (
-	drainBodyLimit   int64 = 4096
-	non2xxReadLimit  int64 = 64 << 10
-	drainBodyTimeout       = 100 * time.Millisecond
 )
 
 // AccessTokenSource obtains connection material for one Sandbox generation.
@@ -80,21 +70,15 @@ type Client struct {
 // New creates a private wire client. The caller owns lifecycle cancellation;
 // Client owns only immutable connection material.
 func New(baseURL, accessToken string, httpClient *http.Client) *Client {
-	client := &http.Client{}
-	if httpClient != nil {
-		*client = *httpClient
-	}
-	client.Transport = wrapTransport(client.Transport)
-	rpcOpts := []connect.ClientOption{
-		connect.WithProtoJSON(),
-		connect.WithInterceptors(preserveNon2xxInterceptor()),
+	if httpClient == nil {
+		httpClient = http.DefaultClient
 	}
 	return &Client{
 		baseURL:     baseURL,
 		accessToken: accessToken,
-		httpClient:  client,
-		filesystem:  filesystemconnect.NewFilesystemClient(client, baseURL, rpcOpts...),
-		process:     processconnect.NewProcessClient(client, baseURL, rpcOpts...),
+		httpClient:  httpClient,
+		filesystem:  filesystemconnect.NewFilesystemClient(httpClient, baseURL, connect.WithProtoJSON()),
+		process:     processconnect.NewProcessClient(httpClient, baseURL, connect.WithProtoJSON()),
 	}
 }
 
@@ -107,174 +91,17 @@ func NewDirect(baseURL, accessToken string, tokenProvider func(context.Context) 
 		*client = *httpClient
 	}
 	client.Timeout = 0
-	client.Transport = wrapTransport(client.Transport)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
-	}
-	rpcOpts := []connect.ClientOption{
-		connect.WithProtoJSON(),
-		connect.WithInterceptors(preserveNon2xxInterceptor()),
 	}
 	return &Client{
 		baseURL:       baseURL,
 		accessToken:   accessToken,
 		tokenProvider: tokenProvider,
 		httpClient:    client,
-		filesystem:    filesystemconnect.NewFilesystemClient(client, baseURL, rpcOpts...),
-		process:       processconnect.NewProcessClient(client, baseURL, rpcOpts...),
+		filesystem:    filesystemconnect.NewFilesystemClient(client, baseURL, connect.WithProtoJSON()),
+		process:       processconnect.NewProcessClient(client, baseURL, connect.WithProtoJSON()),
 	}
-}
-
-type non2xxStatusKey struct{}
-
-type non2xxRecorder struct {
-	status atomic.Int32
-}
-
-func preserveNon2xxInterceptor() connect.UnaryInterceptorFunc {
-	return func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			rec := &non2xxRecorder{}
-			ctx = context.WithValue(ctx, non2xxStatusKey{}, rec)
-			resp, err := next(ctx, req)
-			if err != nil {
-				if status := int(rec.status.Load()); status != 0 &&
-					errors.Is(context.Cause(ctx), context.DeadlineExceeded) &&
-					isContextOrDeadlineConnectError(err) {
-					return nil, connectHTTPError(status)
-				}
-			}
-			return resp, err
-		}
-	}
-}
-
-func isContextOrDeadlineConnectError(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var rpc *connect.Error
-	if errors.As(err, &rpc) {
-		return rpc.Code() == connect.CodeCanceled || rpc.Code() == connect.CodeDeadlineExceeded
-	}
-	return false
-}
-
-type drainTransport struct {
-	base http.RoundTripper
-}
-
-func wrapTransport(base http.RoundTripper) http.RoundTripper {
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	if _, ok := base.(*drainTransport); ok {
-		return base
-	}
-	return &drainTransport{base: base}
-}
-
-func (t *drainTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	reqCtx, cancel := context.WithCancel(req.Context())
-	resp, err := t.base.RoundTrip(req.WithContext(reqCtx))
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	if resp == nil || resp.Body == nil {
-		cancel()
-		return resp, nil
-	}
-	non2xx := resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices
-	if non2xx {
-		if rec, ok := req.Context().Value(non2xxStatusKey{}).(*non2xxRecorder); ok && rec != nil {
-			rec.status.Store(int32(resp.StatusCode))
-		}
-	}
-	body := &boundedBody{
-		ReadCloser:   resp.Body,
-		parentCtx:    req.Context(),
-		cancel:       cancel,
-		drainOnClose: non2xx,
-	}
-	if non2xx {
-		body.remaining = non2xxReadLimit
-		body.timer = time.AfterFunc(drainBodyTimeout, func() {
-			body.timedOut.Store(true)
-			body.cancel()
-		})
-	}
-	resp.Body = body
-	return resp, nil
-}
-
-type boundedBody struct {
-	io.ReadCloser
-	parentCtx    context.Context
-	cancel       context.CancelFunc
-	drainOnClose bool
-	remaining    int64
-	timer        *time.Timer
-	timedOut     atomic.Bool
-	once         sync.Once
-	closeErr     error
-}
-
-func (b *boundedBody) Read(p []byte) (int, error) {
-	if !b.drainOnClose {
-		return b.ReadCloser.Read(p)
-	}
-	if b.timedOut.Load() || b.remaining <= 0 {
-		return 0, io.EOF
-	}
-	if int64(len(p)) > b.remaining {
-		p = p[:b.remaining]
-	}
-	n, err := b.ReadCloser.Read(p)
-	b.remaining -= int64(n)
-	if err != nil && (b.timedOut.Load() || errors.Is(err, context.DeadlineExceeded) ||
-		(b.parentCtx != nil && errors.Is(context.Cause(b.parentCtx), context.DeadlineExceeded))) {
-		b.timedOut.Store(true)
-		return n, io.EOF
-	}
-	if err == nil && b.remaining <= 0 {
-		return n, io.EOF
-	}
-	return n, err
-}
-
-func (b *boundedBody) drainAndClose() error {
-	b.once.Do(func() {
-		if b.timer == nil {
-			b.timer = time.AfterFunc(drainBodyTimeout, func() {
-				b.timedOut.Store(true)
-				b.cancel()
-			})
-		}
-		if !b.timedOut.Load() {
-			// Read drainBodyLimit+1 so an exact 4096-byte chunked body still
-			// observes io.EOF and returns the HTTP/1.1 connection to the pool.
-			_, _ = io.Copy(io.Discard, io.LimitReader(b.ReadCloser, drainBodyLimit+1))
-		}
-		b.timer.Stop()
-		b.closeErr = b.ReadCloser.Close()
-		b.cancel()
-	})
-	return b.closeErr
-}
-
-func (b *boundedBody) Close() error {
-	if b.drainOnClose {
-		return b.drainAndClose()
-	}
-	b.once.Do(func() {
-		if b.timer != nil {
-			b.timer.Stop()
-		}
-		b.closeErr = b.ReadCloser.Close()
-		b.cancel()
-	})
-	return b.closeErr
 }
 
 // NormalizeUser maps the SDK's empty/default identity to the runtime username.

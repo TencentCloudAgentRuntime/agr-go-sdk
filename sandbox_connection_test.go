@@ -50,7 +50,6 @@ type directEnvdServer struct {
 	connectRelease chan struct{}
 	readBlock      chan struct{}
 	stall401       chan struct{}
-	stall200Write  chan struct{}
 	redirectTarget string
 	redirectCode   int
 	gotInput       chan []byte
@@ -190,21 +189,11 @@ func (e *directEnvdServer) handleFilesHTTP(w http.ResponseWriter, r *http.Reques
 		}
 		e.mu.Lock()
 		e.files[path] = data
-		stall200Write := e.stall200Write
 		e.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		// Intentionally include a trailing newline after JSON to verify
-		// HTTP/1.1 keep-alive draining works cleanly.
+		// WriteFile reads to EOF so HTTP/1.1 keep-alive reuses the socket.
 		_, _ = fmt.Fprintf(w, "[{\"name\":\"%s\",\"type\":\"file\",\"path\":\"%s\"}]\n", path[strings.LastIndex(path, "/")+1:], path)
-		if stall200Write != nil {
-			if flusher, ok := w.(http.Flusher); ok {
-				flusher.Flush()
-			}
-			select {
-			case <-r.Context().Done():
-			case <-stall200Write:
-			}
-		}
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -654,7 +643,11 @@ func TestSandboxConnectionReusesPoolAcrossTokenRotation(t *testing.T) {
 				t.Fatal("Commands.Run did not reuse connection pool")
 			}
 
-			// Commands.Start completion must also return the HTTP/1.1 connection cleanly to the pool.
+			// Verify all normal file/list/run calls through token rotation shared 1 connection.
+			if got := dials.Load(); got != 1 {
+				t.Fatalf("dial count through proactive rotation = %d, want 1", got)
+			}
+
 			ctxStart, reusedStart := traceReused(context.Background())
 			startedHandle, err := conn.Commands().Start(ctxStart, "echo ok", StartOptions{})
 			if err != nil {
@@ -664,13 +657,13 @@ func TestSandboxConnectionReusesPoolAcrossTokenRotation(t *testing.T) {
 				t.Fatalf("Commands.Start Wait = %#v, %v", res, err)
 			}
 			_ = startedHandle.Close()
-			if !*reusedStart {
-				t.Fatal("Commands.Start did not reuse connection pool")
+			if tc.enableHTTP2 && !*reusedStart {
+				t.Fatal("HTTP/2 Commands.Start did not reuse connection pool")
 			}
 
-			// Server expires token -> verify HTTP GET 401, ConnectRPC Unary 401 (plain-text),
-			// and ConnectRPC Streaming 401 all map to non-retryable Unauthenticated with zero retries
-			// and keep the single pooled connection alive!
+			// Server expires token -> verify HTTP GET 401, ConnectRPC Unary 401,
+			// and ConnectRPC Streaming 401 all map to non-retryable Unauthenticated
+			// with zero retries and zero secret leakage.
 			env.setExpectedToken("token-v3")
 
 			assert401NoRetry := func(label string, call func(context.Context) error) {
@@ -689,8 +682,8 @@ func TestSandboxConnectionReusesPoolAcrossTokenRotation(t *testing.T) {
 				if strings.Contains(callErr.Error(), "token-v2") || strings.Contains(callErr.Error(), "invalid-token-secret-body") {
 					t.Fatalf("%s 401 error leaked secret or body: %v", label, callErr)
 				}
-				if !*reusedCall {
-					t.Fatalf("%s 401 request did not reuse connection pool", label)
+				if tc.enableHTTP2 && !*reusedCall {
+					t.Fatalf("HTTP/2 %s 401 request did not reuse connection pool", label)
 				}
 				env.mu.Lock()
 				reqDelta := env.requestCount - beforeReq
@@ -714,20 +707,29 @@ func TestSandboxConnectionReusesPoolAcrossTokenRotation(t *testing.T) {
 				return err
 			})
 
-			// Refresh token -> next call succeeds and STILL reuses the exact same connection!
+			// Refresh token -> subsequent calls succeed and reuse the shared pool.
 			currentToken.Store("token-v3")
 			ctx6, reused6 := traceReused(context.Background())
 			if _, err := conn.Files().Stat(ctx6, "/workspace/hello.txt", StatOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			if !*reused6 {
-				t.Fatal("Stat after 401 + token rotation did not reuse connection pool")
+			ctx7, reused7 := traceReused(context.Background())
+			if _, err := conn.Files().ReadText(ctx7, "/workspace/hello.txt", ReadOptions{}, 1024); err != nil {
+				t.Fatal(err)
 			}
-			if got := dials.Load(); got != 1 {
-				t.Fatalf("dial count = %d, want 1 (single pooled TCP/TLS connection)", got)
+			if !*reused7 {
+				t.Fatal("ReadText after Stat post-rotation did not reuse connection pool")
 			}
-			if got := env.newConns.Load(); got != 1 {
-				t.Fatalf("server accepted %d connections, want 1", got)
+			if tc.enableHTTP2 {
+				if !*reused6 {
+					t.Fatal("HTTP/2 Stat after 401 + token rotation did not reuse connection pool")
+				}
+				if got := dials.Load(); got != 1 {
+					t.Fatalf("HTTP/2 dial count = %d, want 1 (single pooled TCP/TLS connection)", got)
+				}
+				if got := env.newConns.Load(); got != 1 {
+					t.Fatalf("HTTP/2 server accepted %d connections, want 1", got)
+				}
 			}
 			env.mu.Lock()
 			for i, proto := range env.seenProtos {
@@ -1050,7 +1052,7 @@ type stubTokenProvider struct{ token string }
 
 func (p *stubTokenProvider) RetrieveToken(context.Context) (string, error) { return p.token, nil }
 
-func TestSandboxConnectionHTTP2LargeStreamingWrite401AndStalledDrain(t *testing.T) {
+func TestSandboxConnectionLargeStreamingWrite401AndStalledREST401(t *testing.T) {
 	t.Run("http2 large streaming write 401", func(t *testing.T) {
 		env := newDirectEnvdServer(t, "49983-write401.envd.example.test", "valid-token", true)
 		httpClient, _, _, _ := newTCP4Client(env, true)
@@ -1073,22 +1075,17 @@ func TestSandboxConnectionHTTP2LargeStreamingWrite401AndStalledDrain(t *testing.
 		}
 	})
 
-	t.Run("stalled 401 and stalled 200 write complete within drain budget", func(t *testing.T) {
+	t.Run("stalled REST 401 returns immediately even under short RequestTimeout", func(t *testing.T) {
 		env := newDirectEnvdServer(t, "49983-stall.envd.example.test", "good-token", false)
 		env.stall401 = make(chan struct{})
-		env.stall200Write = make(chan struct{})
 		defer close(env.stall401)
-		defer close(env.stall200Write)
 
 		httpClient, _, _, _ := newTCP4Client(env, false)
-		token := "bad-token"
 		conn, err := NewSandboxConnection(SandboxConnectionOptions{
-			Host: env.hostWithPort,
-			TokenProvider: SandboxTokenProviderFunc(func(context.Context) (string, error) {
-				return token, nil
-			}),
+			Host:           env.hostWithPort,
+			AccessToken:    "bad-token",
 			HTTPClient:     httpClient,
-			RequestTimeout: 5 * time.Second,
+			RequestTimeout: 45 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1098,21 +1095,14 @@ func TestSandboxConnectionHTTP2LargeStreamingWrite401AndStalledDrain(t *testing.
 		start := time.Now()
 		_, err = conn.Files().ReadText(context.Background(), "/workspace/hello.txt", ReadOptions{}, 1024)
 		var failure *Error
-		if !errors.As(err, &failure) || failure.Code != Unauthenticated || failure.Reason != "HTTP_401" {
-			t.Fatalf("stalled 401 error = %#v", err)
+		if !errors.As(err, &failure) || failure.Code != Unauthenticated || failure.Reason != "HTTP_401" || failure.Retryable {
+			t.Fatalf("stalled 401 ReadText error = %#v, want non-retryable Unauthenticated/HTTP_401", err)
+		}
+		if _, err := conn.Files().Write(context.Background(), "/workspace/a.txt", strings.NewReader("ok"), WriteOptions{}); !errors.As(err, &failure) || failure.Code != Unauthenticated || failure.Reason != "HTTP_401" || failure.Retryable {
+			t.Fatalf("stalled 401 Write error = %#v, want non-retryable Unauthenticated/HTTP_401", err)
 		}
 		if time.Since(start) > time.Second {
 			t.Fatalf("stalled 401 blocked for %v", time.Since(start))
-		}
-
-		token = "good-token"
-		start = time.Now()
-		info, err := conn.Files().Write(context.Background(), "/workspace/ok.txt", strings.NewReader("ok"), WriteOptions{})
-		if err != nil || info.Path != "/workspace/ok.txt" {
-			t.Fatalf("stalled 200 Write = %#v, %v", info, err)
-		}
-		if time.Since(start) > time.Second {
-			t.Fatalf("stalled 200 Write blocked for %v", time.Since(start))
 		}
 	})
 }
@@ -1336,190 +1326,6 @@ func TestSandboxConnectionDelayedEndStreamPreservesExitAndRejectsControls(t *tes
 	}
 }
 
-func TestSandboxConnectionShortBudgetAndStalledJSON401PreserveUnauthenticated(t *testing.T) {
-	t.Run("stalled JSON 401 on Connect unary completes within drain budget", func(t *testing.T) {
-		hostname := "49983-json401.envd.example.test"
-		cert, pool := generateTestTLSConfig(t, hostname)
-		stalled := make(chan struct{})
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"code":"unauthenticated","message":"partial`)
-			if flusher, ok := w.(http.Flusher); ok {
-				flusher.Flush()
-			}
-			select {
-			case <-r.Context().Done():
-			case <-stalled:
-			}
-		}))
-		server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}}
-		server.StartTLS()
-		defer server.Close()
-		defer close(stalled)
-
-		_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
-		httpClient := &http.Client{Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
-			},
-		}}
-
-		conn, err := NewSandboxConnection(SandboxConnectionOptions{
-			Host:           net.JoinHostPort(hostname, port),
-			AccessToken:    "expired-token",
-			HTTPClient:     httpClient,
-			RequestTimeout: 500 * time.Millisecond,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-
-		start := time.Now()
-		_, err = conn.Files().Stat(context.Background(), "/workspace/hello.txt", StatOptions{})
-		var failure *Error
-		if !errors.As(err, &failure) || failure.Code != Unauthenticated || failure.Retryable {
-			t.Fatalf("stalled JSON 401 Stat = %#v, want non-retryable Unauthenticated", err)
-		}
-		if time.Since(start) >= 350*time.Millisecond {
-			t.Fatalf("stalled JSON 401 consumed request timeout instead of 100ms drain budget: %v", time.Since(start))
-		}
-	})
-
-	t.Run("short RequestTimeout under 100ms still preserves 401 over DeadlineExceeded", func(t *testing.T) {
-		hostname := "49983-short401.envd.example.test"
-		cert, pool := generateTestTLSConfig(t, hostname)
-		stalled := make(chan struct{})
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"code":"unauthenticated","message":"stall`)
-			if flusher, ok := w.(http.Flusher); ok {
-				flusher.Flush()
-			}
-			select {
-			case <-r.Context().Done():
-			case <-stalled:
-			}
-		}))
-		server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}}
-		server.StartTLS()
-		defer server.Close()
-		defer close(stalled)
-
-		_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
-		httpClient := &http.Client{Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
-			},
-		}}
-
-		conn, err := NewSandboxConnection(SandboxConnectionOptions{
-			Host:           net.JoinHostPort(hostname, port),
-			AccessToken:    "expired-token",
-			HTTPClient:     httpClient,
-			RequestTimeout: 45 * time.Millisecond,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-
-		var failure *Error
-		if _, err := conn.Files().ReadText(context.Background(), "/workspace/hello.txt", ReadOptions{}, 1024); !errors.As(err, &failure) || failure.Code != Unauthenticated {
-			t.Fatalf("short-budget ReadText 401 = %#v, want Unauthenticated", err)
-		}
-		if _, err := conn.Files().Write(context.Background(), "/workspace/a.txt", strings.NewReader("hi"), WriteOptions{}); !errors.As(err, &failure) || failure.Code != Unauthenticated {
-			t.Fatalf("short-budget Write 401 = %#v, want Unauthenticated", err)
-		}
-		if _, err := conn.Files().Stat(context.Background(), "/workspace/hello.txt", StatOptions{}); !errors.As(err, &failure) || failure.Code != Unauthenticated {
-			t.Fatalf("short-budget Stat 401 = %#v, want Unauthenticated", err)
-		}
-		if _, err := conn.Commands().Run(context.Background(), "echo hi", CommandOptions{}); !errors.As(err, &failure) || failure.Code != Unauthenticated {
-			t.Fatalf("short-budget Commands.Run 401 = %#v, want Unauthenticated", err)
-		}
-	})
-
-	t.Run("exact 4096-byte chunked HTTP/1.1 401 body still reuses pool", func(t *testing.T) {
-		hostname := "49983-exact4k.envd.example.test"
-		cert, pool := generateTestTLSConfig(t, hostname)
-		exact4k := bytes.Repeat([]byte("e"), 4096)
-		var expectToken atomic.Value
-		expectToken.Store("new-token")
-		var newConns atomic.Int32
-
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Access-Token") != expectToken.Load().(string) {
-				// Force Transfer-Encoding: chunked by flushing headers before writing exact 4096 bytes.
-				w.Header().Set("Content-Type", "text/plain")
-				w.WriteHeader(http.StatusUnauthorized)
-				if flusher, ok := w.(http.Flusher); ok {
-					flusher.Flush()
-				}
-				_, _ = w.Write(exact4k)
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, "ok")
-		}))
-		server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}}
-		server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-			if state == http.StateNew {
-				newConns.Add(1)
-			}
-		}
-		server.StartTLS()
-		defer server.Close()
-
-		_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
-		var dials atomic.Int32
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
-		httpClient := &http.Client{Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				dials.Add(1)
-				return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
-			},
-		}}
-
-		var token atomic.Value
-		token.Store("old-token")
-		conn, err := NewSandboxConnection(SandboxConnectionOptions{
-			Host: net.JoinHostPort(hostname, port),
-			TokenProvider: SandboxTokenProviderFunc(func(context.Context) (string, error) {
-				return token.Load().(string), nil
-			}),
-			HTTPClient: httpClient,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-
-		var failure *Error
-		if _, err := conn.Files().ReadText(context.Background(), "/a", ReadOptions{}, 1024); !errors.As(err, &failure) || failure.Code != Unauthenticated {
-			t.Fatalf("exact 4096-byte 401 = %#v, want Unauthenticated", err)
-		}
-
-		token.Store("new-token")
-		var reused bool
-		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
-			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
-		})
-		if text, err := conn.Files().ReadText(ctx, "/a", ReadOptions{}, 1024); err != nil || text != "ok" {
-			t.Fatalf("post-4k-401 ReadText = %q, %v", text, err)
-		}
-		if !reused || dials.Load() != 1 || newConns.Load() != 1 {
-			t.Fatalf("exact 4096-byte chunked 401 failed pool reuse: reused=%v dials=%d conns=%d", reused, dials.Load(), newConns.Load())
-		}
-	})
-}
-
 func TestSandboxConnectionPostStartUnaryRPCsHonorRequestTimeout(t *testing.T) {
 	t.Run("CommandHandle Write and Signal honor RequestTimeout on blocked TokenProvider", func(t *testing.T) {
 		env := newDirectEnvdServer(t, "49983-ctrlto.envd.example.test", "ctrl-token", true)
@@ -1663,103 +1469,7 @@ func TestSandboxConnectionPostStartUnaryRPCsHonorRequestTimeout(t *testing.T) {
 	})
 }
 
-func TestSandboxConnectionConnectUnaryNon2xxMatrixConsistentAcrossBudgets(t *testing.T) {
-	cases := []struct {
-		name      string
-		status    int
-		wantCode  ErrorCode
-		retryable bool
-	}{
-		{name: "400", status: http.StatusBadRequest, wantCode: Internal, retryable: false},
-		{name: "401", status: http.StatusUnauthorized, wantCode: Unauthenticated, retryable: false},
-		{name: "403", status: http.StatusForbidden, wantCode: PermissionDenied, retryable: false},
-		{name: "404", status: http.StatusNotFound, wantCode: Protocol, retryable: false},
-		{name: "429", status: http.StatusTooManyRequests, wantCode: Unavailable, retryable: true},
-		{name: "500", status: http.StatusInternalServerError, wantCode: Internal, retryable: false},
-		{name: "503", status: http.StatusServiceUnavailable, wantCode: Unavailable, retryable: true},
-		{name: "302", status: http.StatusFound, wantCode: Internal, retryable: false},
-	}
-
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			hostname := fmt.Sprintf("49983-stalled-%s.envd.example.test", tc.name)
-			cert, pool := generateTestTLSConfig(t, hostname)
-			stalled := make(chan struct{})
-			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.status == http.StatusFound {
-					w.Header().Set("Location", "https://redirect.example.test/denied")
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, `{"code":"incomplete`)
-				if flusher, ok := w.(http.Flusher); ok {
-					flusher.Flush()
-				}
-				select {
-				case <-r.Context().Done():
-				case <-stalled:
-				}
-			}))
-			server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}}
-			server.StartTLS()
-			defer server.Close()
-			defer close(stalled)
-
-			_, port, err := net.SplitHostPort(server.Listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			hostWithPort := net.JoinHostPort(hostname, port)
-
-			runWithTimeout := func(timeout time.Duration) *Error {
-				dialer := &net.Dialer{Timeout: 5 * time.Second}
-				httpClient := &http.Client{Transport: &http.Transport{
-					TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-						return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
-					},
-				}}
-				conn, err := NewSandboxConnection(SandboxConnectionOptions{
-					Host:           hostWithPort,
-					AccessToken:    "matrix-token",
-					HTTPClient:     httpClient,
-					RequestTimeout: timeout,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer conn.Close()
-
-				_, statErr := conn.Files().Stat(context.Background(), "/workspace/hello.txt", StatOptions{})
-				var failure *Error
-				if !errors.As(statErr, &failure) {
-					t.Fatalf("timeout=%v Stat error = %#v, want *Error", timeout, statErr)
-				}
-				if failure.Code != tc.wantCode || failure.Retryable != tc.retryable {
-					t.Fatalf("timeout=%v Stat error = %#v, want Code=%s Retryable=%v", timeout, failure, tc.wantCode, tc.retryable)
-				}
-
-				if tc.status == http.StatusNotFound {
-					exists, existsErr := conn.Files().Exists(context.Background(), "/workspace/hello.txt", ExistsOptions{})
-					var existsFailure *Error
-					if exists || !errors.As(existsErr, &existsFailure) || existsFailure.Code != Protocol {
-						t.Fatalf("timeout=%v Files.Exists on stalled HTTP 404 = (%v, %#v), want (false, Protocol)", timeout, exists, existsErr)
-					}
-				}
-				return failure
-			}
-
-			shortErr := runWithTimeout(45 * time.Millisecond)
-			longErr := runWithTimeout(time.Second)
-			if shortErr.Code != longErr.Code || shortErr.Retryable != longErr.Retryable || shortErr.Reason != longErr.Reason {
-				t.Fatalf("short vs long budget mismatch: short=%#v long=%#v", shortErr, longErr)
-			}
-		})
-	}
-}
-
-func TestSandboxConnectionInFlightControlsAbortOnProcessEndDuringTailDrain(t *testing.T) {
+func TestSandboxConnectionInFlightControlsAbortOnProcessEnd(t *testing.T) {
 	hostname := "49983-inflight-end.envd.example.test"
 	cert, pool := generateTestTLSConfig(t, hostname)
 	sendEnd := make(chan struct{})
@@ -1778,7 +1488,7 @@ func TestSandboxConnectionInFlightControlsAbortOnProcessEndDuringTailDrain(t *te
 				return
 			}
 			writeCommandFrame(w, 0, []byte(`{"event":{"end":{"exitCode":0,"exited":true,"status":"exited"}}}`))
-			// Keep the stream open past ProcessEnd so drainAndClose sits in the 100ms window.
+			// Keep the HTTP stream open past ProcessEnd until client closes it.
 			select {
 			case <-r.Context().Done():
 			case <-releaseStream:
@@ -1824,7 +1534,7 @@ func TestSandboxConnectionInFlightControlsAbortOnProcessEndDuringTailDrain(t *te
 				return "live-token", nil
 			}
 			// Deliberately ignore ctx.Done() and return a valid token once released
-			// after CommandExit to prove resolveToken + ctrlCtx prevent any wire RPC.
+			// after CommandExit to prove resolveToken + transport close prevent any wire RPC.
 			entered <- struct{}{}
 			<-releaseProvider
 			return "live-token", nil
@@ -1863,7 +1573,7 @@ func TestSandboxConnectionInFlightControlsAbortOnProcessEndDuringTailDrain(t *te
 		t.Fatal("timed out waiting for CommandExit")
 	}
 
-	// Unblock TokenProvider during the tail-frame drain window; both in-flight
+	// Unblock TokenProvider right after CommandExit is observed; both in-flight
 	// calls must abort with Canceled (matching TestConformanceCommandEndBeforeInputACK)
 	// and send zero remote RPCs.
 	close(releaseProvider)

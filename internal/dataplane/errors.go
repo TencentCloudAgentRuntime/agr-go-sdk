@@ -56,34 +56,6 @@ func httpError(status int) error {
 	return &WireError{Kind: ErrorHTTP, StatusCode: status, Reason: fmt.Sprintf("HTTP_%d", status), Retryable: status == 429 || status >= 500}
 }
 
-// connectHTTPError maps an HTTP status code using the Connect protocol's
-// HTTP-to-RPC status table so unary fallback errors match connect-go's
-// httpToCode classification regardless of whether the body drain timer or the
-// request timeout fired first.
-func connectHTTPError(status int) error {
-	var code connect.Code
-	switch status {
-	case 400:
-		code = connect.CodeInternal
-	case 401:
-		code = connect.CodeUnauthenticated
-	case 403:
-		code = connect.CodePermissionDenied
-	case 404:
-		code = connect.CodeUnimplemented
-	case 429, 502, 503, 504:
-		code = connect.CodeUnavailable
-	default:
-		code = connect.CodeUnknown
-	}
-	return &WireError{
-		Kind:      ErrorRPC,
-		Code:      strings.ToUpper(code.String()),
-		Reason:    "REQUEST_FAILED",
-		Retryable: code == connect.CodeUnavailable || code == connect.CodeResourceExhausted,
-	}
-}
-
 func protocolError(reason string) error {
 	return &WireError{Kind: ErrorProtocol, Reason: reason}
 }

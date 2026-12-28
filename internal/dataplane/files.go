@@ -108,16 +108,23 @@ func (c *Client) WriteFile(ctx context.Context, path string, body io.Reader, use
 		_ = response.Body.Close()
 		return FileInfo{}, httpError(response.StatusCode)
 	}
-	defer drainResponseBody(response.Body)
+	defer response.Body.Close()
 	if copyErr := <-copyDone; copyErr != nil {
 		return FileInfo{}, copyErr
+	}
+	payload, err := io.ReadAll(io.LimitReader(response.Body, maxWriteFileResponseBytes+1))
+	if err != nil {
+		return FileInfo{}, err
+	}
+	if int64(len(payload)) > maxWriteFileResponseBytes {
+		return FileInfo{}, protocolError("WRITE_RESPONSE_TOO_LARGE")
 	}
 	var entries []struct {
 		Name string  `json:"name"`
 		Type *string `json:"type"`
 		Path string  `json:"path"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxWriteFileResponseBytes)).Decode(&entries); err != nil {
+	if err := json.Unmarshal(payload, &entries); err != nil {
 		return FileInfo{}, err
 	}
 	if len(entries) == 0 {
@@ -193,18 +200,6 @@ func (c *Client) RemoveFile(ctx context.Context, path, user string) error {
 	}
 	_, err = c.filesystem.Remove(ctx, req)
 	return wrapWireError(err)
-}
-
-func drainResponseBody(body io.ReadCloser) {
-	if body == nil {
-		return
-	}
-	if bounded, ok := body.(*boundedBody); ok {
-		_ = bounded.drainAndClose()
-		return
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, drainBodyLimit+1))
-	_ = body.Close()
 }
 
 func checkedFileInfo(entry *fs.EntryInfo) (FileInfo, error) {

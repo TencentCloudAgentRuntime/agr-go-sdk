@@ -56,15 +56,6 @@ func normalize(operation string, err error) error {
 
 func operationError(ctx context.Context, operation string, err error) error {
 	if cause := context.Cause(ctx); cause != nil {
-		// Preserve an already-received authoritative HTTP/RPC failure (for
-		// example HTTP 401) if the request budget expired while draining the error
-		// body. Generation invalidation, explicit caller cancellation, and local
-		// token-provider timeouts still take precedence.
-		var wire *dataplane.WireError
-		if errors.Is(cause, context.DeadlineExceeded) && errors.As(err, &wire) &&
-			(wire.Kind == dataplane.ErrorHTTP || (wire.Kind == dataplane.ErrorRPC && wire.Code != "CANCELED" && wire.Code != "DEADLINE_EXCEEDED")) {
-			return normalize(operation, err)
-		}
 		return normalize(operation, cause)
 	}
 	return normalize(operation, err)

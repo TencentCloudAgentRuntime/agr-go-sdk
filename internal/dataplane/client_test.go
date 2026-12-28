@@ -329,24 +329,12 @@ func TestWriteFileChecksStatusBeforeUploadPipeAndBoundsResponse(t *testing.T) {
 	})
 }
 
-func TestDrainTransportBoundsStalled401And200Responses(t *testing.T) {
+func TestReadFileAndWriteFileStalled401ReturnImmediately(t *testing.T) {
 	stalled := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		flusher := w.(http.Flusher)
-		if r.Method == http.MethodGet {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, "partial-401")
-			flusher.Flush()
-			select {
-			case <-r.Context().Done():
-			case <-stalled:
-			}
-			return
-		}
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `[{"name":"a.txt","type":"file","path":"/tmp/a.txt"}]`)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "partial-401")
 		flusher.Flush()
 		select {
 		case <-r.Context().Done():
@@ -364,19 +352,19 @@ func TestDrainTransportBoundsStalled401And200Responses(t *testing.T) {
 	_, err := client.ReadFile(ctx, "/tmp/a.txt", "USER")
 	var wire *WireError
 	if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("stalled 401 error = %#v", err)
+		t.Fatalf("stalled 401 ReadFile error = %#v", err)
 	}
 	if ctx.Err() != nil || time.Since(start) > time.Second {
-		t.Fatalf("stalled 401 leaked cancellation or blocked: ctxErr=%v elapsed=%v", ctx.Err(), time.Since(start))
+		t.Fatalf("stalled 401 ReadFile blocked: ctxErr=%v elapsed=%v", ctx.Err(), time.Since(start))
 	}
 
 	start = time.Now()
-	info, err := client.WriteFile(ctx, "/tmp/a.txt", strings.NewReader("payload"), "USER")
-	if err != nil || info.Path != "/tmp/a.txt" {
-		t.Fatalf("stalled 200 WriteFile = %#v, %v", info, err)
+	_, err = client.WriteFile(ctx, "/tmp/a.txt", strings.NewReader("payload"), "USER")
+	if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stalled 401 WriteFile error = %#v", err)
 	}
 	if ctx.Err() != nil || time.Since(start) > time.Second {
-		t.Fatalf("stalled 200 leaked cancellation or blocked: ctxErr=%v elapsed=%v", ctx.Err(), time.Since(start))
+		t.Fatalf("stalled 401 WriteFile blocked: ctxErr=%v elapsed=%v", ctx.Err(), time.Since(start))
 	}
 }
 

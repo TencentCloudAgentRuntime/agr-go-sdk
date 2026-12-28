@@ -34,10 +34,8 @@ source-incompatible changes.
 - Propagated caller deadlines and non-cancellation context values (such as
   `httptrace.ClientTrace`) across runtime generation operations, enforced
   `RequestTimeout` on post-start `CommandHandle.Write`/`Signal` and
-  `Files.Watch` `IncludeEntry` `Stat` RPCs, and added byte- and time-bounded
-  reading/draining for non-2xx HTTP/Connect responses, `Files.Write` responses,
-  and completed `Commands.Run`/`Start`/`Connect` streams so HTTP/1.1 and HTTP/2
-  keep-alive connections return cleanly to the idle pool.
+  `Files.Watch` `IncludeEntry` `Stat` RPCs, and propagated parent watch
+  cancellation out of `IncludeEntry` enrichment requests.
 
 ### Fixed
 

@@ -38,7 +38,6 @@ type CommandHandle[E, R, S any] struct {
 	mu                               sync.Mutex
 	writeGate                        gate
 	done                             chan struct{}
-	doneOnce                         sync.Once
 	terminal                         bool
 	result                           model.CommandResult
 	failure                          error
@@ -78,7 +77,7 @@ func StartCommand[E, R, S any](g *Generation, ctx context.Context, config model.
 		return nil, err
 	}
 	started()
-	transport := newNativeCommandTransport(g, ctx, finish, stream, stream.PID, config.User)
+	transport := &nativeCommandTransport{generation: g, ctx: ctx, finish: finish, stream: stream, pid: stream.PID, user: config.User}
 	return newCommandHandle(stream.PID, transport, config.MaxOutputBytes, mapper), nil
 }
 
@@ -95,7 +94,7 @@ func ConnectCommand[E, R, S any](g *Generation, ctx context.Context, pid uint32,
 		return nil, err
 	}
 	started()
-	transport := newNativeCommandTransport(g, ctx, finish, stream, pid, user)
+	transport := &nativeCommandTransport{generation: g, ctx: ctx, finish: finish, stream: stream, pid: pid, user: user}
 	return newCommandHandle(pid, transport, limit, mapper), nil
 }
 
@@ -116,11 +115,7 @@ func (g *Generation) ListCommands(ctx context.Context, user string) (out []model
 func (g *Generation) Run(ctx context.Context, config model.ProcessConfig) (result model.CommandResult, err error) {
 	ctx, finish, started := g.requestOperation(ctx)
 	defer finish()
-	defer func() {
-		if err != nil {
-			err = operationError(ctx, "Commands.Run", err)
-		}
-	}()
+	defer func() { err = operationError(ctx, "Commands.Run", err) }()
 	limit := config.MaxOutputBytes
 	if limit == 0 {
 		limit = defaultMaxOutputBytes
@@ -146,12 +141,6 @@ func (g *Generation) Run(ctx context.Context, config model.ProcessConfig) (resul
 		case dataplane.ProcessStderr:
 			stderr.write(event.Data)
 		case dataplane.ProcessEnd:
-			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
-			// connections return cleanly to the idle pool, bounded so a peer that
-			// keeps the stream open after ProcessEnd cannot hang Run.
-			drainTimer := time.AfterFunc(100*time.Millisecond, finish)
-			_, _ = stream.Recv()
-			drainTimer.Stop()
 			return model.CommandResult{ExitCode: event.Exit.Code, Stdout: stdout.bytes(), Stderr: stderr.bytes(), StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}, nil
 		}
 	}
@@ -189,15 +178,11 @@ func (h *CommandHandle[E, R, S]) notify() {
 	}
 }
 
-func (h *CommandHandle[E, R, S]) closeDone() {
-	h.doneOnce.Do(func() { close(h.done) })
-}
-
-func (h *CommandHandle[E, R, S]) commitTerminal(exit *model.ExitStatus, err error) bool {
+func (h *CommandHandle[E, R, S]) finish(exit *model.ExitStatus, err error) {
 	h.mu.Lock()
 	if h.terminal {
 		h.mu.Unlock()
-		return false
+		return
 	}
 	h.terminal, h.failure, h.exit = true, h.mapError(err), exit
 	if err == nil && exit != nil {
@@ -206,18 +191,12 @@ func (h *CommandHandle[E, R, S]) commitTerminal(exit *model.ExitStatus, err erro
 		h.queue, h.queueBytes, h.queuedBytes = nil, nil, 0
 	}
 	h.mu.Unlock()
-	if stopper, ok := h.transport.(interface{ stopControls() }); ok {
-		stopper.stopControls()
-	}
+	// Close the transport before closing h.done and waking Events() delivery so
+	// in-flight control calls are already canceled by the time either Wait() or
+	// Events() observes completion.
+	h.transport.close()
+	close(h.done)
 	h.notify()
-	return true
-}
-
-func (h *CommandHandle[E, R, S]) finish(exit *model.ExitStatus, err error) {
-	if h.commitTerminal(exit, err) {
-		h.closeDone()
-		h.transport.close()
-	}
 }
 
 func (h *CommandHandle[E, R, S]) pump() {
@@ -228,14 +207,7 @@ func (h *CommandHandle[E, R, S]) pump() {
 			return
 		}
 		if event.Exit != nil {
-			if h.commitTerminal(event.Exit, nil) {
-				if drainer, ok := h.transport.(interface{ drainAndClose() }); ok {
-					drainer.drainAndClose()
-				} else {
-					h.transport.close()
-				}
-				h.closeDone()
-			}
+			h.finish(event.Exit, nil)
 			return
 		}
 		if len(event.Data) > 0 && !h.output(event.Kind, event.Data) {
@@ -387,14 +359,7 @@ func (h *CommandHandle[E, R, S]) Signal(ctx context.Context, signal S) error {
 
 func (h *CommandHandle[E, R, S]) Err() error { h.mu.Lock(); defer h.mu.Unlock(); return h.failure }
 func (h *CommandHandle[E, R, S]) Close() error {
-	if h.commitTerminal(nil, failure(model.Canceled, "Command.Close", "COMMAND_HANDLE_CLOSED")) {
-		h.closeDone()
-		h.transport.close()
-	} else if canceler, ok := h.transport.(interface{ cancelDrain() }); ok {
-		// Exit state is already committed; stop any remaining tail-frame drain
-		// without closing the stream concurrently with pump().
-		canceler.cancelDrain()
-	}
+	h.finish(nil, failure(model.Canceled, "Command.Close", "COMMAND_HANDLE_CLOSED"))
 	h.stopOnce.Do(func() { close(h.deliveryStop) })
 	return nil
 }
@@ -409,67 +374,19 @@ type nativeCommandTransport struct {
 	generation *Generation
 	ctx        context.Context
 	finish     func()
-	ctrlCtx    context.Context
-	ctrlCancel context.CancelCauseFunc
 	once       sync.Once
 	stream     *dataplane.ProcessStream
 	pid        uint32
 	user       string
 }
 
-func newNativeCommandTransport(g *Generation, ctx context.Context, finish func(), stream *dataplane.ProcessStream, pid uint32, user string) *nativeCommandTransport {
-	ctrlCtx, ctrlCancel := context.WithCancelCause(ctx)
-	return &nativeCommandTransport{
-		generation: g,
-		ctx:        ctx,
-		finish:     finish,
-		ctrlCtx:    ctrlCtx,
-		ctrlCancel: ctrlCancel,
-		stream:     stream,
-		pid:        pid,
-		user:       user,
-	}
-}
-
 func (t *nativeCommandTransport) currentError() error { return operationError(t.ctx, "Command", nil) }
-func (t *nativeCommandTransport) stopControls() {
-	if t.ctrlCancel != nil {
-		// Cancel in-flight control calls immediately on terminal commit without
-		// interrupting the stream's tail-frame drain. Preserves the conformance
-		// contract (TestConformanceCommandEndBeforeInputACK) that an in-flight
-		// Write/Signal aborted by ProcessEnd returns Canceled, while calls made
-		// after ProcessEnd fail in h.active() with Conflict/COMMAND_ENDED.
-		t.ctrlCancel(context.Canceled)
-	}
-}
 func (t *nativeCommandTransport) close() {
 	t.once.Do(func() {
-		t.stopControls()
 		t.finish()
 		if t.stream != nil {
 			_ = t.stream.Close()
 		}
-	})
-}
-func (t *nativeCommandTransport) cancelDrain() {
-	t.stopControls()
-	t.finish()
-}
-func (t *nativeCommandTransport) drainAndClose() {
-	t.once.Do(func() {
-		t.stopControls()
-		if t.stream != nil {
-			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
-			// connections return cleanly to the idle pool, bounded so a peer that
-			// keeps the stream open after ProcessEnd cannot hang delivery.
-			drainTimer := time.AfterFunc(100*time.Millisecond, t.finish)
-			_, _ = t.stream.Recv()
-			drainTimer.Stop()
-			t.finish()
-			_ = t.stream.Close()
-			return
-		}
-		t.finish()
 	})
 }
 func (t *nativeCommandTransport) receive() (model.CommandEvent, error) {
@@ -507,14 +424,10 @@ func (t *nativeCommandTransport) controlContext(ctx context.Context) (context.Co
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	parent := t.ctrlCtx
-	if parent == nil {
-		parent = t.ctx
-	}
-	// Derive directly from ctrlCtx so ProcessEnd/Close/generation invalidation
+	// Derive directly from t.ctx so ProcessEnd/Close/generation invalidation
 	// synchronously aborts in-flight TokenProvider and control RPC calls while
 	// preserving caller deadlines and values (such as httptrace).
-	child, cancel := context.WithCancelCause(parent)
+	child, cancel := context.WithCancelCause(t.ctx)
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	if cause := context.Cause(ctx); cause != nil {
 		cancel(cause)
