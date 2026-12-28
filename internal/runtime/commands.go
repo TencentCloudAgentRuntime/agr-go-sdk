@@ -78,7 +78,7 @@ func StartCommand[E, R, S any](g *Generation, ctx context.Context, config model.
 		return nil, err
 	}
 	started()
-	transport := &nativeCommandTransport{generation: g, ctx: ctx, finish: finish, stream: stream, pid: stream.PID, user: config.User}
+	transport := newNativeCommandTransport(g, ctx, finish, stream, stream.PID, config.User)
 	return newCommandHandle(stream.PID, transport, config.MaxOutputBytes, mapper), nil
 }
 
@@ -95,7 +95,7 @@ func ConnectCommand[E, R, S any](g *Generation, ctx context.Context, pid uint32,
 		return nil, err
 	}
 	started()
-	transport := &nativeCommandTransport{generation: g, ctx: ctx, finish: finish, stream: stream, pid: pid, user: user}
+	transport := newNativeCommandTransport(g, ctx, finish, stream, pid, user)
 	return newCommandHandle(pid, transport, limit, mapper), nil
 }
 
@@ -206,6 +206,9 @@ func (h *CommandHandle[E, R, S]) commitTerminal(exit *model.ExitStatus, err erro
 		h.queue, h.queueBytes, h.queuedBytes = nil, nil, 0
 	}
 	h.mu.Unlock()
+	if stopper, ok := h.transport.(interface{ stopControls() }); ok {
+		stopper.stopControls()
+	}
 	h.notify()
 	return true
 }
@@ -406,15 +409,42 @@ type nativeCommandTransport struct {
 	generation *Generation
 	ctx        context.Context
 	finish     func()
+	ctrlCtx    context.Context
+	ctrlCancel context.CancelCauseFunc
 	once       sync.Once
 	stream     *dataplane.ProcessStream
 	pid        uint32
 	user       string
 }
 
+func newNativeCommandTransport(g *Generation, ctx context.Context, finish func(), stream *dataplane.ProcessStream, pid uint32, user string) *nativeCommandTransport {
+	ctrlCtx, ctrlCancel := context.WithCancelCause(ctx)
+	return &nativeCommandTransport{
+		generation: g,
+		ctx:        ctx,
+		finish:     finish,
+		ctrlCtx:    ctrlCtx,
+		ctrlCancel: ctrlCancel,
+		stream:     stream,
+		pid:        pid,
+		user:       user,
+	}
+}
+
 func (t *nativeCommandTransport) currentError() error { return operationError(t.ctx, "Command", nil) }
+func (t *nativeCommandTransport) stopControls() {
+	if t.ctrlCancel != nil {
+		// Cancel in-flight control calls immediately on terminal commit without
+		// interrupting the stream's tail-frame drain. Preserves the conformance
+		// contract (TestConformanceCommandEndBeforeInputACK) that an in-flight
+		// Write/Signal aborted by ProcessEnd returns Canceled, while calls made
+		// after ProcessEnd fail in h.active() with Conflict/COMMAND_ENDED.
+		t.ctrlCancel(context.Canceled)
+	}
+}
 func (t *nativeCommandTransport) close() {
 	t.once.Do(func() {
+		t.stopControls()
 		t.finish()
 		if t.stream != nil {
 			_ = t.stream.Close()
@@ -422,10 +452,12 @@ func (t *nativeCommandTransport) close() {
 	})
 }
 func (t *nativeCommandTransport) cancelDrain() {
+	t.stopControls()
 	t.finish()
 }
 func (t *nativeCommandTransport) drainAndClose() {
 	t.once.Do(func() {
+		t.stopControls()
 		if t.stream != nil {
 			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
 			// connections return cleanly to the idle pool, bounded so a peer that
@@ -475,16 +507,23 @@ func (t *nativeCommandTransport) controlContext(ctx context.Context) (context.Co
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	child, cancel := context.WithCancelCause(ctx)
-	stop := context.AfterFunc(t.ctx, func() { cancel(context.Cause(t.ctx)) })
-	if cause := context.Cause(t.ctx); cause != nil {
+	parent := t.ctrlCtx
+	if parent == nil {
+		parent = t.ctx
+	}
+	// Derive directly from ctrlCtx so ProcessEnd/Close/generation invalidation
+	// synchronously aborts in-flight TokenProvider and control RPC calls while
+	// preserving caller deadlines and values (such as httptrace).
+	child, cancel := context.WithCancelCause(parent)
+	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	if cause := context.Cause(ctx); cause != nil {
 		cancel(cause)
 	}
 	var timer *time.Timer
 	if t.generation != nil && t.generation.timeout > 0 {
 		timer = time.AfterFunc(t.generation.timeout, func() { cancel(context.DeadlineExceeded) })
 	}
-	return child, func() {
+	return valueContext{Context: child, values: ctx}, func() {
 		if timer != nil {
 			timer.Stop()
 		}

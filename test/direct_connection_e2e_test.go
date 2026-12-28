@@ -236,6 +236,13 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		t.Fatalf("401 error leaked synthetic token: %v", err)
 	}
 
+	// Capture phase 2 baseline after the 401 probe completes so the post-rotation
+	// reuse check specifically proves calls using token2 reused the pool.
+	beforePhase2Dials := dials.Load()
+	beforePhase2Reused := reusedCount.Load()
+	probe401Dials := beforePhase2Dials - phase1Dials
+	probe401Reused := beforePhase2Reused - phase1Reused
+
 	// Rotate to a freshly acquired token and confirm the same connection continues working.
 	token2, err := acquireDirectSandboxToken(ctx, environment.region, sb.ID())
 	if err != nil {
@@ -249,8 +256,8 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		t.Fatalf("Commands.Run after token rotation = %+v, %v", res, err)
 	}
 
-	phase2Dials := dials.Load() - phase1Dials
-	phase2Reused := reusedCount.Load() - phase1Reused
+	phase2Dials := dials.Load() - beforePhase2Dials
+	phase2Reused := reusedCount.Load() - beforePhase2Reused
 	if phase2Reused == 0 {
 		t.Fatalf("phase 2 (post-401 rotation) expected connection reuse, got dialDelta=%d reusedDelta=%d", phase2Dials, phase2Reused)
 	}
@@ -291,6 +298,6 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		}
 	}
 	dialMu.Unlock()
-	t.Logf("direct cloud E2E completed: total(dials=%d reused=%d) phase1(%d/%d) phase2(%d/%d) phase3(%d/%d)",
-		dials.Load(), reusedCount.Load(), phase1Dials, phase1Reused, phase2Dials, phase2Reused, phase3Dials, phase3Reused)
+	t.Logf("direct cloud E2E completed: total(dials=%d reused=%d) phase1(%d/%d) probe401(%d/%d) phase2(%d/%d) phase3(%d/%d)",
+		dials.Load(), reusedCount.Load(), phase1Dials, phase1Reused, probe401Dials, probe401Reused, phase2Dials, phase2Reused, phase3Dials, phase3Reused)
 }

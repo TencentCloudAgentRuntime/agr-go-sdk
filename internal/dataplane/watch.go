@@ -94,6 +94,9 @@ func (s *WatchStream) Recv(ctx context.Context) (WatchEvent, error) {
 			if cancelStat != nil {
 				cancelStat()
 			}
+			if err != nil && ctx.Err() != nil {
+				return WatchEvent{}, ctx.Err()
+			}
 			if err == nil {
 				out.Entry = &info
 			}

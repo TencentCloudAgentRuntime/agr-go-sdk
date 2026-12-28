@@ -1232,6 +1232,7 @@ func TestSandboxConnectionNilZeroValueAndConcurrentReadClose(t *testing.T) {
 func TestSandboxConnectionDelayedEndStreamPreservesExitAndRejectsControls(t *testing.T) {
 	hostname := "49983-endrace.envd.example.test"
 	cert, pool := generateTestTLSConfig(t, hostname)
+	subscribed := make(chan struct{})
 	endSent := make(chan struct{})
 	releaseStream := make(chan struct{})
 	defer close(releaseStream)
@@ -1242,6 +1243,11 @@ func TestSandboxConnectionDelayedEndStreamPreservesExitAndRejectsControls(t *tes
 		case "/process.Process/Start":
 			w.Header().Set("Content-Type", "application/connect+json")
 			writeCommandFrame(w, 0, []byte(`{"event":{"start":{"pid":101}}}`))
+			select {
+			case <-subscribed:
+			case <-r.Context().Done():
+				return
+			}
 			writeCommandFrame(w, 0, []byte(`{"event":{"end":{"exitCode":7,"exited":true,"status":"exited"}}}`))
 			close(endSent)
 			// Delay Connect end-stream frame beyond the drain window.
@@ -1295,6 +1301,7 @@ func TestSandboxConnectionDelayedEndStreamPreservesExitAndRejectsControls(t *tes
 		t.Fatal(err)
 	}
 	events := handle.Events()
+	close(subscribed)
 	<-endSent
 	// Wait for CommandExit to be delivered on Events() while the HTTP stream is still open!
 	select {
@@ -1653,5 +1660,343 @@ func TestSandboxConnectionPostStartUnaryRPCsHonorRequestTimeout(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("Watch IncludeEntry Stat hung indefinitely despite RequestTimeout")
 		}
+	})
+}
+
+func TestSandboxConnectionConnectUnaryNon2xxMatrixConsistentAcrossBudgets(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		wantCode  ErrorCode
+		retryable bool
+	}{
+		{name: "400", status: http.StatusBadRequest, wantCode: Internal, retryable: false},
+		{name: "401", status: http.StatusUnauthorized, wantCode: Unauthenticated, retryable: false},
+		{name: "403", status: http.StatusForbidden, wantCode: PermissionDenied, retryable: false},
+		{name: "404", status: http.StatusNotFound, wantCode: Protocol, retryable: false},
+		{name: "429", status: http.StatusTooManyRequests, wantCode: Unavailable, retryable: true},
+		{name: "500", status: http.StatusInternalServerError, wantCode: Internal, retryable: false},
+		{name: "503", status: http.StatusServiceUnavailable, wantCode: Unavailable, retryable: true},
+		{name: "302", status: http.StatusFound, wantCode: Internal, retryable: false},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			hostname := fmt.Sprintf("49983-stalled-%s.envd.example.test", tc.name)
+			cert, pool := generateTestTLSConfig(t, hostname)
+			stalled := make(chan struct{})
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", "https://redirect.example.test/denied")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"code":"incomplete`)
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-stalled:
+				}
+			}))
+			server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}}
+			server.StartTLS()
+			defer server.Close()
+			defer close(stalled)
+
+			_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			hostWithPort := net.JoinHostPort(hostname, port)
+
+			runWithTimeout := func(timeout time.Duration) *Error {
+				dialer := &net.Dialer{Timeout: 5 * time.Second}
+				httpClient := &http.Client{Transport: &http.Transport{
+					TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+						return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
+					},
+				}}
+				conn, err := NewSandboxConnection(SandboxConnectionOptions{
+					Host:           hostWithPort,
+					AccessToken:    "matrix-token",
+					HTTPClient:     httpClient,
+					RequestTimeout: timeout,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+
+				_, statErr := conn.Files().Stat(context.Background(), "/workspace/hello.txt", StatOptions{})
+				var failure *Error
+				if !errors.As(statErr, &failure) {
+					t.Fatalf("timeout=%v Stat error = %#v, want *Error", timeout, statErr)
+				}
+				if failure.Code != tc.wantCode || failure.Retryable != tc.retryable {
+					t.Fatalf("timeout=%v Stat error = %#v, want Code=%s Retryable=%v", timeout, failure, tc.wantCode, tc.retryable)
+				}
+
+				if tc.status == http.StatusNotFound {
+					exists, existsErr := conn.Files().Exists(context.Background(), "/workspace/hello.txt", ExistsOptions{})
+					var existsFailure *Error
+					if exists || !errors.As(existsErr, &existsFailure) || existsFailure.Code != Protocol {
+						t.Fatalf("timeout=%v Files.Exists on stalled HTTP 404 = (%v, %#v), want (false, Protocol)", timeout, exists, existsErr)
+					}
+				}
+				return failure
+			}
+
+			shortErr := runWithTimeout(45 * time.Millisecond)
+			longErr := runWithTimeout(time.Second)
+			if shortErr.Code != longErr.Code || shortErr.Retryable != longErr.Retryable || shortErr.Reason != longErr.Reason {
+				t.Fatalf("short vs long budget mismatch: short=%#v long=%#v", shortErr, longErr)
+			}
+		})
+	}
+}
+
+func TestSandboxConnectionInFlightControlsAbortOnProcessEndDuringTailDrain(t *testing.T) {
+	hostname := "49983-inflight-end.envd.example.test"
+	cert, pool := generateTestTLSConfig(t, hostname)
+	sendEnd := make(chan struct{})
+	releaseStream := make(chan struct{})
+	defer close(releaseStream)
+	var inputCalls, signalCalls atomic.Int32
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/process.Process/Start":
+			w.Header().Set("Content-Type", "application/connect+json")
+			writeCommandFrame(w, 0, []byte(`{"event":{"start":{"pid":303}}}`))
+			select {
+			case <-sendEnd:
+			case <-r.Context().Done():
+				return
+			}
+			writeCommandFrame(w, 0, []byte(`{"event":{"end":{"exitCode":0,"exited":true,"status":"exited"}}}`))
+			// Keep the stream open past ProcessEnd so drainAndClose sits in the 100ms window.
+			select {
+			case <-r.Context().Done():
+			case <-releaseStream:
+			}
+		case "/process.Process/SendInput":
+			inputCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		case "/process.Process/SendSignal":
+			signalCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "http/1.1"}}
+	server.StartTLS()
+	defer server.Close()
+
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	httpClient := &http.Client{Transport: &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
+		},
+	}}
+
+	var blockControls atomic.Bool
+	entered := make(chan struct{}, 2)
+	releaseProvider := make(chan struct{})
+	conn, err := NewSandboxConnection(SandboxConnectionOptions{
+		Host:       net.JoinHostPort(hostname, port),
+		HTTPClient: httpClient,
+		TokenProvider: SandboxTokenProviderFunc(func(_ context.Context) (string, error) {
+			if !blockControls.Load() {
+				return "live-token", nil
+			}
+			// Deliberately ignore ctx.Done() and return a valid token once released
+			// after CommandExit to prove resolveToken + ctrlCtx prevent any wire RPC.
+			entered <- struct{}{}
+			<-releaseProvider
+			return "live-token", nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	handle, err := conn.Commands().Start(context.Background(), "work", StartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	events := handle.Events()
+
+	// Start in-flight Write and Signal BEFORE ProcessEnd so both pass h.active()
+	// and block inside TokenProvider.
+	blockControls.Store(true)
+	writeErrCh := make(chan error, 1)
+	signalErrCh := make(chan error, 1)
+	go func() { writeErrCh <- handle.Write(context.Background(), []byte("late-input")) }()
+	go func() { signalErrCh <- handle.Signal(context.Background(), SignalTERM) }()
+	<-entered
+	<-entered
+
+	// Deliver ProcessEnd while keeping the Connect tail frame delayed.
+	close(sendEnd)
+	select {
+	case ev := <-events:
+		if ev.Type != CommandExit || ev.Exit == nil || ev.Exit.Code != 0 {
+			t.Fatalf("unexpected event = %#v, want CommandExit(0)", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for CommandExit")
+	}
+
+	// Unblock TokenProvider during the tail-frame drain window; both in-flight
+	// calls must abort with Canceled (matching TestConformanceCommandEndBeforeInputACK)
+	// and send zero remote RPCs.
+	close(releaseProvider)
+	var failure *Error
+	if err := <-writeErrCh; !errors.As(err, &failure) || failure.Code != Canceled {
+		t.Fatalf("in-flight Write after ProcessEnd = %#v, want Canceled", err)
+	}
+	if err := <-signalErrCh; !errors.As(err, &failure) || failure.Code != Canceled {
+		t.Fatalf("in-flight Signal after ProcessEnd = %#v, want Canceled", err)
+	}
+	if inputCalls.Load() != 0 || signalCalls.Load() != 0 {
+		t.Fatalf("in-flight control RPC leaked after ProcessEnd: inputs=%d signals=%d", inputCalls.Load(), signalCalls.Load())
+	}
+}
+
+func TestSandboxConnectionWatchIncludeEntryCancelOnFullBufferPreservesReason(t *testing.T) {
+	runCase := func(t *testing.T, cancelBy string, wantCode ErrorCode, wantReason string) {
+		t.Helper()
+		hostname := fmt.Sprintf("49983-watchcancel-%s.envd.example.test", cancelBy)
+		cert, pool := generateTestTLSConfig(t, hostname)
+		statEntered := make(chan struct{})
+		releaseWatch := make(chan struct{})
+		defer close(releaseWatch)
+		var statCalls atomic.Int32
+
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/filesystem.Filesystem/WatchDir":
+				w.Header().Set("Content-Type", "application/connect+json")
+				writeCommandFrame(w, 0, []byte(`{"start":{}}`))
+				writeCommandFrame(w, 0, []byte(`{"filesystem":{"name":"first.txt","type":"EVENT_TYPE_WRITE"}}`))
+				writeCommandFrame(w, 0, []byte(`{"filesystem":{"name":"second.txt","type":"EVENT_TYPE_WRITE"}}`))
+				select {
+				case <-r.Context().Done():
+				case <-releaseWatch:
+				}
+			case "/filesystem.Filesystem/Stat":
+				if statCalls.Add(1) == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"entry":{"name":"first.txt","path":"/workspace/first.txt","type":"FILE_TYPE_FILE","size":1}}`)
+					return
+				}
+				close(statEntered)
+				<-r.Context().Done()
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		server.EnableHTTP2 = true
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "http/1.1"}}
+		server.StartTLS()
+		defer server.Close()
+
+		_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		httpClient := &http.Client{Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+			ForceAttemptHTTP2: true,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "tcp4", server.Listener.Addr().String())
+			},
+		}}
+
+		conn, err := NewSandboxConnection(SandboxConnectionOptions{
+			Host:           net.JoinHostPort(hostname, port),
+			AccessToken:    "watchcancel-token",
+			HTTPClient:     httpClient,
+			RequestTimeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+
+		watchCtx, cancelWatch := context.WithCancel(context.Background())
+		defer cancelWatch()
+		watch, err := conn.Files().Watch(watchCtx, "/workspace", WatchOptions{IncludeEntry: true, Buffer: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer watch.Close()
+
+		// Wait until first.txt fills the 1-slot buffer and second.txt is blocked in StatFile.
+		select {
+		case <-statEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("second watch event did not enter StatFile")
+		}
+
+		switch cancelBy {
+		case "conn-close":
+			if err := conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+		case "ctx-cancel":
+			cancelWatch()
+		case "handle-close":
+			if err := watch.Close(); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatalf("unknown cancel mode %q", cancelBy)
+		}
+
+		// Drain buffered event and wait for Events() channel to close.
+		done := make(chan struct{})
+		go func() {
+			for range watch.Events() {
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("watch.Events() did not close after cancellation")
+		}
+
+		var failure *Error
+		if err := watch.Err(); !errors.As(err, &failure) || failure.Code != wantCode || (wantReason != "" && failure.Reason != wantReason) {
+			t.Fatalf("watch.Err() on %s with full buffer = %#v, want Code=%s Reason=%q (not WATCH_BUFFER_FULL)", cancelBy, err, wantCode, wantReason)
+		}
+	}
+
+	t.Run("conn close", func(t *testing.T) {
+		runCase(t, "conn-close", Conflict, "CONNECTION_CLOSED")
+	})
+	t.Run("caller cancel", func(t *testing.T) {
+		runCase(t, "ctx-cancel", Canceled, "")
+	})
+	t.Run("handle close", func(t *testing.T) {
+		runCase(t, "handle-close", Canceled, "")
 	})
 }

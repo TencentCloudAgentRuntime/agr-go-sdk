@@ -71,23 +71,29 @@ func StartWatch[E any](g *Generation, ctx context.Context, root string, options 
 	return handle, nil
 }
 
+func (h *WatchHandle[E]) terminalError(err error) error {
+	if h.paused.Load() {
+		if h.closeErr != nil {
+			return h.closeErr("Files.Watch")
+		}
+		return failure(model.InstancePaused, "Files.Watch", "INSTANCE_PAUSED")
+	}
+	return operationError(h.ctx, "Files.Watch", err)
+}
+
 func (h *WatchHandle[E]) pump() {
 	defer close(h.events)
 	for {
 		event, err := h.stream.Recv(h.ctx)
 		if err != nil {
 			if err != io.EOF {
-				if h.paused.Load() {
-					if h.closeErr != nil {
-						err = h.closeErr("Files.Watch")
-					} else {
-						err = failure(model.InstancePaused, "Files.Watch", "INSTANCE_PAUSED")
-					}
-				} else {
-					err = operationError(h.ctx, "Files.Watch", err)
-				}
-				h.setError(err)
+				h.setError(h.terminalError(err))
 			}
+			_ = h.closeStream(false)
+			return
+		}
+		if h.paused.Load() || h.ctx.Err() != nil {
+			h.setError(h.terminalError(h.ctx.Err()))
 			_ = h.closeStream(false)
 			return
 		}

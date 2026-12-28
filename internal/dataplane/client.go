@@ -141,7 +141,7 @@ func preserveNon2xxInterceptor() connect.UnaryInterceptorFunc {
 				if status := int(rec.status.Load()); status != 0 &&
 					errors.Is(context.Cause(ctx), context.DeadlineExceeded) &&
 					isContextOrDeadlineConnectError(err) {
-					return nil, httpError(status)
+					return nil, connectHTTPError(status)
 				}
 			}
 			return resp, err
@@ -312,10 +312,10 @@ func setAuthHeaders(header http.Header, token, user string) {
 }
 
 func (c *Client) resolveToken(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if c.tokenProvider != nil {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
 		token, err := c.tokenProvider(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
@@ -325,6 +325,9 @@ func (c *Client) resolveToken(ctx context.Context) (string, error) {
 				return "", context.DeadlineExceeded
 			}
 			return "", authError("TOKEN_PROVIDER_FAILED")
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
 		if token == "" {
 			return "", authError("TOKEN_MISSING")
