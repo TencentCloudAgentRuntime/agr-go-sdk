@@ -91,24 +91,36 @@ func (c valueContext) Value(key any) any {
 	return nil
 }
 
-func (g *Generation) operation(ctx context.Context) (context.Context, func()) {
+func (g *Generation) lifetimeChild(ctx context.Context) (context.Context, func()) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	// Make the generation the direct parent so Close synchronously invalidates
 	// every delivered handle before returning. The caller context is the
-	// secondary cancellation source and never outlives the generation, while
-	// caller deadlines and values (such as httptrace) remain visible.
+	// secondary cancellation source and never outlives the generation.
 	child, cancel := context.WithCancelCause(g.lifetime)
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	if cause := context.Cause(ctx); cause != nil {
 		cancel(cause)
 	}
-	return valueContext{Context: child, values: ctx}, func() { stop(); cancel(context.Canceled) }
+	return child, func() { stop(); cancel(context.Canceled) }
+}
+
+func (g *Generation) operation(ctx context.Context) (context.Context, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	child, finish := g.lifetimeChild(ctx)
+	return valueContext{Context: child, values: ctx}, finish
 }
 
 func (g *Generation) requestOperation(ctx context.Context) (context.Context, func(), func()) {
-	child, finishLifetime := g.operation(ctx)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Keep the cancellation chain value-free inside valueContext so long-lived
+	// streams can derive control contexts without inheriting Start/Connect values.
+	child, finishLifetime := g.lifetimeChild(ctx)
 	request, cancel := context.WithCancelCause(child)
 	var timer *time.Timer
 	if g.timeout > 0 {
@@ -123,7 +135,7 @@ func (g *Generation) requestOperation(ctx context.Context) (context.Context, fun
 	finish := func() {
 		once.Do(func() { stopBudget(); cancel(context.Canceled); finishLifetime() })
 	}
-	return request, finish, stopBudget
+	return valueContext{Context: request, values: ctx}, finish, stopBudget
 }
 
 func (g *Generation) register(handle invalidator) error {

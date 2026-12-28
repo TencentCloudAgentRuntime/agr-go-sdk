@@ -190,13 +190,16 @@ func (h *CommandHandle[E, R, S]) finish(exit *model.ExitStatus, err error) {
 	} else {
 		h.queue, h.queueBytes, h.queuedBytes = nil, nil, 0
 	}
-	h.mu.Unlock()
-	// Close the transport before closing h.done and waking Events() delivery so
-	// in-flight control calls are already canceled by the time either Wait() or
-	// Events() observes completion.
-	h.transport.close()
+	// Cancel in-flight control contexts synchronously before releasing h.mu so
+	// dispatch() cannot observe h.terminal and emit CommandExit while a control
+	// call is still active. Keep I/O stream closing outside the lock.
+	if canceler, ok := h.transport.(interface{ cancel() }); ok {
+		canceler.cancel()
+	}
 	close(h.done)
+	h.mu.Unlock()
 	h.notify()
+	h.transport.close()
 }
 
 func (h *CommandHandle[E, R, S]) pump() {
@@ -381,6 +384,7 @@ type nativeCommandTransport struct {
 }
 
 func (t *nativeCommandTransport) currentError() error { return operationError(t.ctx, "Command", nil) }
+func (t *nativeCommandTransport) cancel()             { t.finish() }
 func (t *nativeCommandTransport) close() {
 	t.once.Do(func() {
 		t.finish()
@@ -424,10 +428,15 @@ func (t *nativeCommandTransport) controlContext(ctx context.Context) (context.Co
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// Derive directly from t.ctx so ProcessEnd/Close/generation invalidation
-	// synchronously aborts in-flight TokenProvider and control RPC calls while
-	// preserving caller deadlines and values (such as httptrace).
-	child, cancel := context.WithCancelCause(t.ctx)
+	parent := t.ctx
+	if vc, ok := parent.(valueContext); ok {
+		parent = vc.Context
+	}
+	// Derive directly from the value-free cancellation context so
+	// ProcessEnd/Close/generation invalidation synchronously aborts in-flight
+	// TokenProvider and control RPC calls without leaking Start/Connect context
+	// values into Write/Signal.
+	child, cancel := context.WithCancelCause(parent)
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	if cause := context.Cause(ctx); cause != nil {
 		cancel(cause)

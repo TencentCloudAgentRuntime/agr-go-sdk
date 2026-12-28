@@ -1487,6 +1487,9 @@ func TestSandboxConnectionInFlightControlsAbortOnProcessEnd(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
+			// Emit queued stdout immediately before ProcessEnd so dispatch()
+			// actively drains output while finish() commits h.terminal.
+			writeCommandFrame(w, 0, []byte(`{"event":{"data":{"stdout":"b3V0"}}}`))
 			writeCommandFrame(w, 0, []byte(`{"event":{"end":{"exitCode":0,"exited":true,"status":"exited"}}}`))
 			// Keep the HTTP stream open past ProcessEnd until client closes it.
 			select {
@@ -1562,15 +1565,25 @@ func TestSandboxConnectionInFlightControlsAbortOnProcessEnd(t *testing.T) {
 	<-entered
 	<-entered
 
-	// Deliver ProcessEnd while keeping the Connect tail frame delayed.
+	// Deliver queued stdout + ProcessEnd while keeping the stream open.
 	close(sendEnd)
-	select {
-	case ev := <-events:
-		if ev.Type != CommandExit || ev.Exit == nil || ev.Exit.Code != 0 {
-			t.Fatalf("unexpected event = %#v, want CommandExit(0)", ev)
+	deadline := time.After(time.Second)
+	sawExit := false
+	for !sawExit {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatal("events closed before CommandExit")
+			}
+			if ev.Type == CommandExit {
+				if ev.Exit == nil || ev.Exit.Code != 0 {
+					t.Fatalf("unexpected exit event = %#v, want CommandExit(0)", ev)
+				}
+				sawExit = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for CommandExit")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for CommandExit")
 	}
 
 	// Unblock TokenProvider right after CommandExit is observed; both in-flight
@@ -1709,4 +1722,80 @@ func TestSandboxConnectionWatchIncludeEntryCancelOnFullBufferPreservesReason(t *
 	t.Run("handle close", func(t *testing.T) {
 		runCase(t, "handle-close", Canceled, "")
 	})
+}
+
+func TestSandboxConnectionControlContextValuesIsolatedFromStart(t *testing.T) {
+	type scopeKey struct{}
+
+	env := newDirectEnvdServer(t, "49983-ctxiso.envd.example.test", "iso-token", true)
+	env.processBlock = make(chan struct{})
+	defer close(env.processBlock)
+	httpClient, _, _, _ := newTCP4Client(env, true)
+
+	var seenMu sync.Mutex
+	var seenScopes []any
+	conn, err := NewSandboxConnection(SandboxConnectionOptions{
+		Host:       env.hostWithPort,
+		HTTPClient: httpClient,
+		TokenProvider: SandboxTokenProviderFunc(func(ctx context.Context) (string, error) {
+			seenMu.Lock()
+			seenScopes = append(seenScopes, ctx.Value(scopeKey{}))
+			seenMu.Unlock()
+			return "iso-token", nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	var startHits, writeHits, signalHits atomic.Int32
+	startCtx := httptrace.WithClientTrace(
+		context.WithValue(context.Background(), scopeKey{}, "start"),
+		&httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { startHits.Add(1) }},
+	)
+	writeCtx := httptrace.WithClientTrace(
+		context.WithValue(context.Background(), scopeKey{}, "write"),
+		&httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { writeHits.Add(1) }},
+	)
+	signalCtx := httptrace.WithClientTrace(
+		context.WithValue(context.Background(), scopeKey{}, "signal"),
+		&httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { signalHits.Add(1) }},
+	)
+
+	handle, err := conn.Commands().Start(startCtx, "block", StartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+
+	if err := handle.Write(writeCtx, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	<-env.gotInput
+	if err := handle.Signal(signalCtx, SignalTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-env.gotSignal
+	// A control call without context values must not inherit Start's values or httptrace.
+	if err := handle.Signal(context.Background(), SignalKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-env.gotSignal
+
+	seenMu.Lock()
+	gotScopes := append([]any(nil), seenScopes...)
+	seenMu.Unlock()
+	wantScopes := []any{"start", "write", "signal", nil}
+	if len(gotScopes) != len(wantScopes) {
+		t.Fatalf("seen TokenProvider scopes = %#v, want %#v", gotScopes, wantScopes)
+	}
+	for i := range wantScopes {
+		if gotScopes[i] != wantScopes[i] {
+			t.Fatalf("scope[%d] = %#v, want %#v (all=%#v)", i, gotScopes[i], wantScopes[i], gotScopes)
+		}
+	}
+	if startHits.Load() != 1 || writeHits.Load() != 1 || signalHits.Load() != 1 {
+		t.Fatalf("httptrace hits = start:%d write:%d signal:%d, want 1/1/1", startHits.Load(), writeHits.Load(), signalHits.Load())
+	}
 }
