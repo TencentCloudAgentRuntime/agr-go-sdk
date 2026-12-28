@@ -101,28 +101,28 @@ CLI patch 新增但未被选择的字段不会进入 SDK preview snapshot。只�
 发生网络或服务错误后不得切换到 CommonClient，否则 mutation 可能重复提交。不要手工修改生成的
 effective snapshot 或 hash。
 
-## Preview 发布
+## 单轨发布与实验性能力
 
-用户通过 module version 选择 Preview，不通过 Client option、环境变量、请求 Header 或 Go
-build tag 切换。Preview 能力保持根 module path 和公共资源名称不变，在 GoDoc 中标记为
-Experimental，只发布语义化预发布版本，例如 `v0.3.0-preview.1`。
+1.0 之前采用单轨版本发布（`v0.x.y`），不再使用 `-preview.N` 预发布版本，也不提供运行时
+开关、环境变量、请求 Header 或 Go build tag。上游控制面 schema 仍依赖 `api.patch.json`
+的能力保持根 module path 和公共资源名称不变，在 GoDoc 中标记为 **Experimental**，并在
+`contracts/control-plane.json` 中记录 `"maturity": "preview"`。
 
-打 tag 前运行以下一项：
+打 tag 前运行：
 
 ```bash
-make verify-release-channel VERSION=v0.2.0
-make verify-release-channel VERSION=v0.3.0-preview.1
+make verify-release VERSION=v0.2.0
 ```
 
-已登记 preview Action 或字段时，稳定版本会被拒绝。没有登记任何 preview 能力时，preview
-版本也会被拒绝。Preview 转正前，Action 或字段必须进入 CLI 基础 API；同时需要验证请求
-映射不变，更新 maturity、API snapshot 和发布说明，并完成真实云验证。
+（保留 `make verify-release-channel VERSION=v0.2.0` 作为别名。）
 
-registry 没有 preview Action 或字段时，`make verify-api` 检查
-`contracts/public-api-stable.txt`；存在 preview 能力后检查
-`contracts/public-api-preview.txt`。只开发 stable 能力时，两份 snapshot 必须相同。开发
-Preview 时只更新 preview snapshot，保留最近一次评审通过的 stable 基线。
-`verify-release-channel` 会按 tag 选择对应 snapshot。
+对于 `v0.x.y`，发布门禁会同时校验 stable 基础契约快照、preview 超集契约快照以及单一的
+`contracts/public-api.txt`。对于 `v1.0.0` 及以上版本，若 registry 中仍存在未转正的
+`preview` Action 或字段，毕业门禁会直接拒绝，直到相关契约进入 CLI 基础 API（`api.json`）
+并升级为 `stable`。门禁同时拒绝 `-preview.N` 标签。
+
+`make verify-api` 统一将 `go doc -all .` 和 `go doc -all ./sandbox` 与单一公开快照
+`contracts/public-api.txt` 对比。
 
 ## 协议修改
 

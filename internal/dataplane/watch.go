@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"path"
+	"time"
 
 	"connectrpc.com/connect"
 	fs "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/gen/filesystem"
@@ -35,11 +36,21 @@ type WatchStream struct {
 	root         string
 	user         string
 	includeEntry bool
+	statTimeout  time.Duration
+}
+
+// SetStatTimeout bounds per-event StatFile enrichment requests when IncludeEntry is set.
+func (s *WatchStream) SetStatTimeout(timeout time.Duration) {
+	s.statTimeout = timeout
 }
 
 // StartWatch waits for the runtime start barrier before returning.
 func (c *Client) StartWatch(ctx context.Context, path string, recursive, includeEntry bool, user string) (*WatchStream, error) {
-	stream, err := c.filesystem.WatchDir(ctx, request(c, &fs.WatchDirRequest{Path: path, Recursive: recursive}, user))
+	req, err := request(ctx, c, &fs.WatchDirRequest{Path: path, Recursive: recursive}, user)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := c.filesystem.WatchDir(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}
@@ -74,7 +85,19 @@ func (s *WatchStream) Recv(ctx context.Context) (WatchEvent, error) {
 			if !path.IsAbs(entryPath) {
 				entryPath = path.Join(s.root, entryPath)
 			}
-			if info, err := s.client.StatFile(ctx, entryPath, s.user); err == nil {
+			statCtx := ctx
+			var cancelStat context.CancelFunc
+			if s.statTimeout > 0 {
+				statCtx, cancelStat = context.WithTimeout(ctx, s.statTimeout)
+			}
+			info, err := s.client.StatFile(statCtx, entryPath, s.user)
+			if cancelStat != nil {
+				cancelStat()
+			}
+			if err != nil && ctx.Err() != nil {
+				return WatchEvent{}, ctx.Err()
+			}
+			if err == nil {
 				out.Entry = &info
 			}
 		}

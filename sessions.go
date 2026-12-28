@@ -292,7 +292,7 @@ type sessionSpaceControlPlane interface {
 	DeleteSessionSpace(context.Context, string) error
 }
 
-// SessionSpaceManager manages Preview SessionSpace resources.
+// SessionSpaceManager manages SessionSpace resources.
 type SessionSpaceManager struct{ client *Client }
 
 func (m *SessionSpaceManager) transport(operation string) (sessionSpaceControlPlane, error) {
@@ -387,7 +387,7 @@ type sessionControlPlane interface {
 	ListEvents(context.Context, SessionRef, EventListOptions) (EventPage, error)
 }
 
-// SessionManager manages Preview Sessions and their Events.
+// SessionManager manages Sessions and their Events.
 type SessionManager struct{ client *Client }
 
 func (m *SessionManager) transport(operation string) (sessionControlPlane, error) {

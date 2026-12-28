@@ -1,8 +1,10 @@
 package dataplane
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,6 +148,243 @@ func TestCodeRequestRewritesManagementPortAndPreservesExplicitPort(t *testing.T)
 	if got := request.URL.Path; got != "/run" {
 		t.Fatalf("code path = %q", got)
 	}
+}
+
+func TestNewDirectRotatesTokenAndRejectsRedirects(t *testing.T) {
+	var seenTokens []string
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("redirect target must never be contacted")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenTokens = append(seenTokens, r.Header.Get("X-Access-Token"))
+		if r.URL.Query().Get("path") == "/redirect" {
+			http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	token := "token-1"
+	client := NewDirect(server.URL, "", func(context.Context) (string, error) { return token, nil }, server.Client())
+
+	body, err := client.ReadFile(context.Background(), "/a", "USER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(body)
+	_ = body.Close()
+
+	token = "token-2"
+	body, err = client.ReadFile(context.Background(), "/b", "USER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(body)
+	_ = body.Close()
+
+	if len(seenTokens) != 2 || seenTokens[0] != "token-1" || seenTokens[1] != "token-2" {
+		t.Fatalf("seen tokens = %v", seenTokens)
+	}
+
+	_, err = client.ReadFile(context.Background(), "/redirect", "USER")
+	var wire *WireError
+	if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusFound {
+		t.Fatalf("redirect error = %#v", err)
+	}
+}
+
+func TestNewDirectTokenProviderErrorsAreRedacted(t *testing.T) {
+	calledHTTP := false
+	client := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+		return "", errors.New("secret-provider-detail-xyz")
+	}, &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		calledHTTP = true
+		return nil, errors.New("unexpected")
+	})})
+
+	_, err := client.ReadFile(context.Background(), "/a", "USER")
+	var wire *WireError
+	if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_PROVIDER_FAILED" {
+		t.Fatalf("provider error = %#v", err)
+	}
+	if strings.Contains(err.Error(), "secret-provider-detail-xyz") {
+		t.Fatalf("error leaked provider secret: %v", err)
+	}
+	if calledHTTP {
+		t.Fatal("HTTP transport was invoked despite token provider failure")
+	}
+
+	emptyClient := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+		return "", nil
+	}, nil)
+	_, err = emptyClient.WriteFile(context.Background(), "/a", strings.NewReader("payload"), "USER")
+	if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_MISSING" {
+		t.Fatalf("empty token error = %#v", err)
+	}
+
+	badClient := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+		return "bad\r\ntoken", nil
+	}, nil)
+	_, err = badClient.ReadFile(context.Background(), "/a", "USER")
+	if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_INVALID" {
+		t.Fatalf("invalid token error = %#v", err)
+	}
+
+	for _, bad := range []string{" lead", "trail ", "mid space", "utf8\xc3\xa9"} {
+		c := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) { return bad, nil }, nil)
+		_, err = c.ReadFile(context.Background(), "/a", "USER")
+		if !errors.As(err, &wire) || wire.Kind != ErrorAuth || wire.Reason != "TOKEN_INVALID" {
+			t.Fatalf("token %q error = %#v", bad, err)
+		}
+	}
+}
+
+func TestNewDirectStripsWrappedContextSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sentinel error
+	}{
+		{name: "canceled", sentinel: context.Canceled},
+		{name: "deadline", sentinel: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewDirect("https://runtime.invalid", "", func(context.Context) (string, error) {
+				return "", fmt.Errorf("vault secret-xyz-123: %w", tc.sentinel)
+			}, nil)
+			_, err := client.ReadFile(context.Background(), "/a", "USER")
+			if !errors.Is(err, tc.sentinel) {
+				t.Fatalf("err = %v, want %v", err, tc.sentinel)
+			}
+			if err != tc.sentinel || strings.Contains(err.Error(), "secret-xyz-123") {
+				t.Fatalf("wrapped context error was not stripped: %#v", err)
+			}
+		})
+	}
+}
+
+func TestWriteFileChecksStatusBeforeUploadPipeAndBoundsResponse(t *testing.T) {
+	t.Run("http2 large upload early 401", func(t *testing.T) {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "expired")
+		}))
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		defer server.Close()
+
+		client := NewDirect(server.URL, "expired-token", nil, server.Client())
+		// >128 KiB non-seekable reader exceeds HTTP/2 initial flow-control window.
+		payload := io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("a"), 256<<10)))
+		_, err := client.WriteFile(context.Background(), "/tmp/big.bin", payload, "USER")
+		var wire *WireError
+		if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusUnauthorized || wire.Retryable {
+			t.Fatalf("early 401 write error = %#v, want non-retryable HTTP_401", err)
+		}
+	})
+
+	t.Run("http11 slow reader early 401 does not block", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "expired")
+		}))
+		defer server.Close()
+
+		release := make(chan struct{})
+		defer close(release)
+		slowReader := &slowChunkReader{chunk: bytes.Repeat([]byte("a"), 32<<10), interval: 20 * time.Millisecond, release: release}
+
+		client := NewDirect(server.URL, "expired-token", nil, server.Client())
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := client.WriteFile(ctx, "/tmp/slow.bin", slowReader, "USER")
+		var wire *WireError
+		if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("slow upload early 401 error = %#v (elapsed %v)", err, time.Since(start))
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("early 401 blocked for %v", time.Since(start))
+		}
+	})
+
+	t.Run("2xx response size bounded", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `[{"name":"`)
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 2<<20))
+			_, _ = io.WriteString(w, `","type":"file","path":"/tmp/a"}]`)
+		}))
+		defer server.Close()
+
+		client := NewDirect(server.URL, "token", nil, server.Client())
+		if _, err := client.WriteFile(context.Background(), "/tmp/a", strings.NewReader("hi"), "USER"); err == nil {
+			t.Fatal("oversized 2xx WriteFile response was not rejected")
+		}
+	})
+}
+
+func TestReadFileAndWriteFileStalled401ReturnImmediately(t *testing.T) {
+	stalled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "partial-401")
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+		case <-stalled:
+		}
+	}))
+	defer server.Close()
+	defer close(stalled)
+
+	client := NewDirect(server.URL, "token", nil, server.Client())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := client.ReadFile(ctx, "/tmp/a.txt", "USER")
+	var wire *WireError
+	if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stalled 401 ReadFile error = %#v", err)
+	}
+	if ctx.Err() != nil || time.Since(start) > time.Second {
+		t.Fatalf("stalled 401 ReadFile blocked: ctxErr=%v elapsed=%v", ctx.Err(), time.Since(start))
+	}
+
+	start = time.Now()
+	_, err = client.WriteFile(ctx, "/tmp/a.txt", strings.NewReader("payload"), "USER")
+	if !errors.As(err, &wire) || wire.Kind != ErrorHTTP || wire.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stalled 401 WriteFile error = %#v", err)
+	}
+	if ctx.Err() != nil || time.Since(start) > time.Second {
+		t.Fatalf("stalled 401 WriteFile blocked: ctxErr=%v elapsed=%v", ctx.Err(), time.Since(start))
+	}
+}
+
+type slowChunkReader struct {
+	chunk    []byte
+	interval time.Duration
+	sent     int
+	release  <-chan struct{}
+}
+
+func (r *slowChunkReader) Read(p []byte) (int, error) {
+	if r.sent > 0 {
+		select {
+		case <-r.release:
+			return 0, io.EOF
+		case <-time.After(r.interval):
+		}
+	}
+	r.sent++
+	return copy(p, r.chunk), nil
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)

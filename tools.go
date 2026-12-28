@@ -263,7 +263,7 @@ type ToolStorageSource struct {
 	AgentBucket *ToolAgentBucketStorage
 }
 
-// ToolVolumeRef selects one existing Preview Volume by ID, name, or both.
+// ToolVolumeRef selects one existing Volume by ID, name, or both.
 type ToolVolumeRef struct {
 	// ID is the stable Volume identity.
 	ID string
@@ -271,7 +271,7 @@ type ToolVolumeRef struct {
 	Name string
 }
 
-// ToolVolumeTemplateRef derives or reuses a Volume from a Preview template.
+// ToolVolumeTemplateRef derives or reuses a Volume from a VolumeTemplate.
 type ToolVolumeTemplateRef struct {
 	// Name is the VolumeTemplate name.
 	Name string
@@ -289,9 +289,9 @@ type ToolStorageMount struct {
 	ReadOnly *bool
 	// Source is the storage backend; nil preserves the service default.
 	Source *ToolStorageSource
-	// Volume mounts one existing Preview Volume. It is mutually exclusive with Source and VolumeTemplate.
+	// Volume mounts one existing Volume. It is mutually exclusive with Source and VolumeTemplate.
 	Volume *ToolVolumeRef
-	// VolumeTemplate derives or reuses a Preview Volume. It is mutually exclusive with Source and Volume.
+	// VolumeTemplate derives or reuses a Volume from a template. It is mutually exclusive with Source and Volume.
 	VolumeTemplate *ToolVolumeTemplateRef
 }
 
@@ -1114,7 +1114,7 @@ type volumeControlPlane interface {
 	DeleteVolume(context.Context, volumeTarget) error
 }
 
-// VolumeManager manages Preview Volumes for one Client identity and region.
+// VolumeManager manages Experimental standalone Volumes for one Client identity and region.
 type VolumeManager struct{ client *Client }
 
 func (m *VolumeManager) transport(operation string) (volumeControlPlane, error) {
@@ -1335,7 +1335,7 @@ type VolumeTemplateCOSStorage struct {
 	Endpoint string
 	// BucketName is the COS bucket name.
 	BucketName string
-	// BucketPathPattern may contain ${reuse_key}.
+	// BucketPathPattern must contain ${reuse_key} when creating a VolumeTemplate.
 	BucketPathPattern string
 }
 
@@ -1343,7 +1343,7 @@ type VolumeTemplateCOSStorage struct {
 type VolumeTemplateCFSStorage struct {
 	// FileSystemID identifies the existing CFS file system.
 	FileSystemID string
-	// PathPattern may contain ${reuse_key}.
+	// PathPattern must contain ${reuse_key} when creating a VolumeTemplate.
 	PathPattern string
 }
 
@@ -1373,7 +1373,7 @@ type CreateVolumeTemplateOptions struct {
 	StorageType VolumeStorageType
 	// Storage identifies one backing location pattern.
 	Storage VolumeTemplateStorage
-	// VolumeNamePattern may contain ${reuse_key}.
+	// VolumeNamePattern is required and must contain ${reuse_key}.
 	VolumeNamePattern string
 	// DefaultCapacity is a service-defined capacity value.
 	DefaultCapacity string
@@ -1482,7 +1482,7 @@ type volumeTemplateControlPlane interface {
 	DeleteVolumeTemplate(context.Context, volumeTarget) error
 }
 
-// VolumeTemplateManager manages Preview templates for one Client identity and region.
+// VolumeTemplateManager manages Experimental Volume templates for one Client identity and region.
 type VolumeTemplateManager struct{ client *Client }
 
 func (m *VolumeTemplateManager) transport(operation string) (volumeTemplateControlPlane, error) {
@@ -1603,6 +1603,12 @@ func validateCreateVolumeTemplate(value CreateVolumeTemplateOptions) error {
 	if err := validateVolumeTemplateStorage(value.StorageType, value.Storage); err != nil {
 		return err
 	}
+	if strings.TrimSpace(value.VolumeNamePattern) == "" {
+		return codeError(InvalidArgument, "VolumeTemplates.Create", "VOLUME_NAME_PATTERN_REQUIRED")
+	}
+	if !strings.Contains(value.VolumeNamePattern, "${reuse_key}") {
+		return codeError(InvalidArgument, "VolumeTemplates.Create", "VOLUME_NAME_PATTERN_INVALID")
+	}
 	if len(value.ClientToken) > 64 {
 		return codeError(InvalidArgument, "VolumeTemplates.Create", "CLIENT_TOKEN_INVALID")
 	}
@@ -1613,13 +1619,13 @@ func validateVolumeTemplateStorage(kind VolumeStorageType, value VolumeTemplateS
 	count := 0
 	if value.COS != nil {
 		count++
-		if value.COS.Endpoint == "" || value.COS.BucketName == "" || value.COS.BucketPathPattern == "" {
+		if value.COS.Endpoint == "" || value.COS.BucketName == "" || value.COS.BucketPathPattern == "" || !strings.Contains(value.COS.BucketPathPattern, "${reuse_key}") {
 			return codeError(InvalidArgument, "VolumeTemplates.Create", "STORAGE_INVALID")
 		}
 	}
 	if value.CFS != nil {
 		count++
-		if value.CFS.FileSystemID == "" || value.CFS.PathPattern == "" {
+		if value.CFS.FileSystemID == "" || value.CFS.PathPattern == "" || !strings.Contains(value.CFS.PathPattern, "${reuse_key}") {
 			return codeError(InvalidArgument, "VolumeTemplates.Create", "STORAGE_INVALID")
 		}
 	}

@@ -62,6 +62,9 @@ func operationError(ctx context.Context, operation string, err error) error {
 }
 
 func wireCode(err *dataplane.WireError) string {
+	if err.Kind == dataplane.ErrorAuth {
+		return model.Unauthenticated
+	}
 	if err.Kind == dataplane.ErrorProtocol {
 		return model.Protocol
 	}

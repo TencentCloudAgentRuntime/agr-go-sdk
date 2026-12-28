@@ -120,8 +120,12 @@ func (c *Client) openCode(ctx context.Context, requestPath string, body []byte) 
 	if err != nil {
 		return nil, err
 	}
+	token, err := c.resolveToken(ctx)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Access-Token", c.accessToken)
+	req.Header.Set("X-Access-Token", token)
 	response, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, err

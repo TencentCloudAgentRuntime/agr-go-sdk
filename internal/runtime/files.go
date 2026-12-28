@@ -28,7 +28,11 @@ func (g *Generation) Read(ctx context.Context, path, user string) (out io.ReadCl
 func (g *Generation) Write(ctx context.Context, path string, body io.Reader, user string) (out model.FileInfo, err error) {
 	ctx, finish, _ := g.requestOperation(ctx)
 	defer finish()
-	defer func() { err = operationError(ctx, "Files.Write", err) }()
+	defer func() {
+		if err != nil {
+			err = operationError(ctx, "Files.Write", err)
+		}
+	}()
 	info, err := g.wire.WriteFile(ctx, path, body, user)
 	return fileInfo(info), err
 }

@@ -157,8 +157,12 @@ func (c *Client) processClient() rpc.ProcessClient {
 
 // StartProcess waits for and validates the start barrier.
 func (c *Client) StartProcess(ctx context.Context, config ProcessConfig, user string) (*ProcessStream, error) {
+	req, err := request(ctx, c, &process.StartRequest{Process: processConfig(config), Pty: pty(config.pty)}, user)
+	if err != nil {
+		return nil, err
+	}
 	client := c.processClient()
-	stream, err := client.Start(ctx, request(c, &process.StartRequest{Process: processConfig(config), Pty: pty(config.pty)}, user))
+	stream, err := client.Start(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}
@@ -167,8 +171,12 @@ func (c *Client) StartProcess(ctx context.Context, config ProcessConfig, user st
 
 // ConnectProcess waits for a start barrier matching pid.
 func (c *Client) ConnectProcess(ctx context.Context, pid uint32, user string) (*ProcessStream, error) {
+	req, err := request(ctx, c, &process.ConnectRequest{Process: selector(pid)}, user)
+	if err != nil {
+		return nil, err
+	}
 	client := c.processClient()
-	stream, err := client.Connect(ctx, request(c, &process.ConnectRequest{Process: selector(pid)}, user))
+	stream, err := client.Connect(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}
@@ -244,7 +252,11 @@ func (s *ProcessStream) Close() error { return wrapWireError(s.receiver.Close())
 func (s *ProcessStream) Invalidate() error { return wrapWireError(s.receiver.Close()) }
 
 func (c *Client) ListProcesses(ctx context.Context, user string) ([]ProcessInfo, error) {
-	response, err := c.process.List(ctx, request(c, &process.ListRequest{}, user))
+	req, err := request(ctx, c, &process.ListRequest{}, user)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.process.List(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}
@@ -273,7 +285,11 @@ func (c *Client) ListProcesses(ctx context.Context, user string) ([]ProcessInfo,
 
 func (c *Client) SendProcessInput(ctx context.Context, pid uint32, data []byte, user string) error {
 	input := &process.ProcessInput{Input: &process.ProcessInput_Stdin{Stdin: data}}
-	_, err := c.process.SendInput(ctx, request(c, &process.SendInputRequest{Process: selector(pid), Input: input}, user))
+	req, err := request(ctx, c, &process.SendInputRequest{Process: selector(pid), Input: input}, user)
+	if err != nil {
+		return err
+	}
+	_, err = c.process.SendInput(ctx, req)
 	return wrapWireError(err)
 }
 
@@ -282,7 +298,11 @@ func (c *Client) SendProcessSignal(ctx context.Context, pid uint32, signal Signa
 	if signal == SignalKILL {
 		value = process.Signal_SIGNAL_SIGKILL
 	}
-	_, err := c.process.SendSignal(ctx, request(c, &process.SendSignalRequest{Process: selector(pid), Signal: value}, user))
+	req, err := request(ctx, c, &process.SendSignalRequest{Process: selector(pid), Signal: value}, user)
+	if err != nil {
+		return err
+	}
+	_, err = c.process.SendSignal(ctx, req)
 	return wrapWireError(err)
 }
 

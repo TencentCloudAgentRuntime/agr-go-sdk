@@ -46,21 +46,17 @@ type PTYSession[E, X any] struct {
 func OpenPTY[E, X any](g *Generation, ctx context.Context, options model.PTYConfig, mapper PTYMapper[E, X]) (out *PTYSession[E, X], err error) {
 	streamCtx, cancel, started := g.requestOperation(ctx)
 	defer func() {
-		if err != nil {
-			if cause := context.Cause(g.lifetime); cause != nil {
-				err = cause
-			}
-			err = normalize("PTY.Open", err)
+		if out == nil {
+			err = operationError(streamCtx, "PTY.Open", err)
+			cancel()
 		}
 	}()
 	stream, err := g.wire.StartPTY(streamCtx, dataplane.PTYConfig{Command: options.Command, Args: options.Args, Env: options.Env, CWD: options.CWD, Size: dataplane.PTYSize{Cols: options.Cols, Rows: options.Rows}}, options.User)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	random := make([]byte, 16)
 	if _, err = rand.Read(random); err != nil {
-		cancel()
 		_ = stream.Close()
 		return nil, err
 	}

@@ -1,13 +1,19 @@
 package agr // import "github.com/TencentCloudAgentRuntime/agr-go-sdk"
 
 Package agr provides the native Go SDK for Tencent Cloud Agent Runtime.
-Client is the product-level entry point for Tencent Cloud credentials, regions,
-transport policy, and first-class resources. Stable resources cover managed
-Sandboxes (lifecycle, files, processes, PTY, watch, code execution, and Cloud
-Monitor metrics), Tools, image pre-cache tasks, and Deployments (control plane
-and managed HTTP/SSE/WebSocket data-plane connections). Preview prereleases
-additionally expose Volume, VolumeTemplate, SessionSpace, Session/Event,
-and Registry/Record/Skill-package managers.
+Client is the product-level entry point for Tencent Cloud credentials,
+regions, transport policy, and first-class resources. Stable resources cover
+managed Sandboxes (lifecycle, files, processes, PTY, watch, code execution,
+and Cloud Monitor metrics), Tools, image pre-cache tasks, Deployments (control
+plane and managed HTTP/SSE/WebSocket data-plane connections), SessionSpaces,
+Sessions/Events, and Registries/Records/Skill packages. Standalone Volume and
+VolumeTemplate managers are Experimental while their control-plane schemas
+remain patch-backed.
+
+For already-running sandboxes accessed with a caller-supplied runtime host and
+instance access token (for example from AcquireSandboxInstanceToken or an E2B
+gateway), NewSandboxConnection provides direct HTTPS Files and Commands access
+with custom HTTP transports and token rotation without Cloud API calls.
 
 Construct a Client with explicit region and credential options for services
 that use multiple accounts. The sandbox subpackage exposes environment-backed
@@ -87,27 +93,27 @@ func (c *Client) PreCacheImages() *PreCacheImageManager
     Cloud identity.
 
 func (c *Client) Registries() *RegistryManager
-    Registries returns the Preview Registry service.
+    Registries returns the Registry service.
 
 func (c *Client) Sandboxes() *SandboxManager
     Sandboxes returns the sandbox control service bound to this client's Cloud
     identity.
 
 func (c *Client) SessionSpaces() *SessionSpaceManager
-    SessionSpaces returns the Preview SessionSpace service.
+    SessionSpaces returns the SessionSpace service.
 
 func (c *Client) Sessions() *SessionManager
-    Sessions returns the Preview Session and Event service.
+    Sessions returns the Session and Event service.
 
 func (c *Client) Tools() *ToolManager
     Tools returns the sandbox-tool control service bound to this client's Cloud
     identity.
 
 func (c *Client) VolumeTemplates() *VolumeTemplateManager
-    VolumeTemplates returns the Preview derived-Volume template service.
+    VolumeTemplates returns the Experimental derived-Volume template service.
 
 func (c *Client) Volumes() *VolumeManager
-    Volumes returns the Preview standalone Volume service.
+    Volumes returns the Experimental standalone Volume service.
 
 type ClientOption func(*clientConfig)
     ClientOption configures NewClient. Use the provided With functions; private
@@ -654,7 +660,7 @@ type CreateVolumeTemplateOptions struct {
 	StorageType VolumeStorageType
 	// Storage identifies one backing location pattern.
 	Storage VolumeTemplateStorage
-	// VolumeNamePattern may contain ${reuse_key}.
+	// VolumeNamePattern is required and must contain ${reuse_key}.
 	VolumeNamePattern string
 	// DefaultCapacity is a service-defined capacity value.
 	DefaultCapacity string
@@ -1253,8 +1259,8 @@ const (
 type Files struct {
 	// Has unexported fields.
 }
-    Files operates on the current data-plane generation; filesystem enforcement
-    belongs to the runtime.
+    Files operates on the current data-plane generation or direct connection;
+    filesystem enforcement belongs to the runtime.
 
 func (f *Files) Exists(ctx context.Context, path string, opts ExistsOptions) (bool, error)
     Exists reports whether a remote entry exists. A NotFound response is
@@ -1814,7 +1820,7 @@ type RegistryMCPSource struct {
 type RegistryManager struct {
 	// Has unexported fields.
 }
-    RegistryManager manages Preview Registry resources.
+    RegistryManager manages Registry resources.
 
 func (m *RegistryManager) Create(ctx context.Context, opts CreateRegistryOptions) (RegistryInfo, error)
     Create creates one Registry.
@@ -2289,6 +2295,69 @@ const (
 	// other configured ports without it.
 	SandboxAuthPublic SandboxAuthMode = "PUBLIC"
 )
+type SandboxConnection struct {
+	// Has unexported fields.
+}
+    SandboxConnection provides direct HTTPS file and command access to an
+    already-running sandbox runtime using caller-supplied endpoint and token
+    material. Unlike Client.Sandboxes().Connect, it performs no Cloud API calls,
+    no readiness probe, no resume, and no lifetime extension.
+
+func NewSandboxConnection(opts SandboxConnectionOptions) (*SandboxConnection, error)
+    NewSandboxConnection constructs a direct data-plane connection without
+    making network or Cloud API calls. Close releases local stream handles
+    without modifying the remote sandbox or closing a caller-supplied HTTP
+    transport.
+
+func (c *SandboxConnection) Close() error
+    Close idempotently releases local stream handles owned by this connection
+    without modifying the remote sandbox or closing a caller-supplied HTTP
+    transport.
+
+func (c *SandboxConnection) Commands() *Commands
+    Commands returns the process service bound to this direct connection.
+
+func (c *SandboxConnection) Files() *Files
+    Files returns the filesystem service bound to this direct connection.
+
+type SandboxConnectionOptions struct {
+	// Host is the required runtime endpoint host (hostname or host:port) without
+	// a URL scheme, credentials, path, query, or fragment. Requests always use HTTPS.
+	Host string
+	// AccessToken is a static instance access token such as an AGS instance token
+	// or an E2B gateway access token. Set exactly one of AccessToken or TokenProvider.
+	AccessToken string
+	// TokenProvider resolves an instance access token per request so callers can
+	// rotate tokens while reusing one SandboxConnection and its underlying HTTP
+	// connection pool. Set exactly one of AccessToken or TokenProvider.
+	TokenProvider SandboxTokenProvider
+	// HTTPClient supplies trusted HTTP configuration; nil uses SDK defaults. The
+	// SDK shallow-copies the client, disables redirects, clears Client.Timeout for
+	// streaming requests, and reuses the underlying Transport without taking
+	// ownership of caller-owned resources.
+	HTTPClient *http.Client
+	// RequestTimeout sets the per-request timeout for bounded data-plane calls
+	// (default 30 seconds). Negative values are invalid.
+	RequestTimeout time.Duration
+}
+    SandboxConnectionOptions configures NewSandboxConnection for direct HTTPS
+    data-plane access to an already-running sandbox runtime without Cloud API
+    calls. Default formatting and marshaling redact access credentials.
+
+func (o SandboxConnectionOptions) GoString() string
+    GoString returns a redacted Go-syntax representation.
+
+func (o SandboxConnectionOptions) MarshalJSON() ([]byte, error)
+    MarshalJSON prevents accidental disclosure by encoding only a redacted
+    marker.
+
+func (o SandboxConnectionOptions) MarshalText() ([]byte, error)
+    MarshalText prevents text-based serializers from receiving any credential
+    field.
+
+func (o SandboxConnectionOptions) String() string
+    String deliberately omits access credentials.
+
 type SandboxCursorPage struct {
 	// Items contains the returned native sandbox descriptions.
 	Items []SandboxInfo
@@ -2472,6 +2541,21 @@ const (
 	// Unknown preserves an unavailable or unrecognized state.
 	Unknown SandboxState = "UNKNOWN"
 )
+type SandboxTokenProvider interface {
+	// RetrieveToken returns the current instance access token for one request.
+	RetrieveToken(context.Context) (string, error)
+}
+    SandboxTokenProvider resolves the current instance access token for each
+    direct data-plane request. Implementations must support concurrent calls
+    and honor context cancellation. Callers own token caching and rotation;
+    the SDK never caches tokens returned by a provider.
+
+type SandboxTokenProviderFunc func(context.Context) (string, error)
+    SandboxTokenProviderFunc adapts a function to SandboxTokenProvider.
+
+func (f SandboxTokenProviderFunc) RetrieveToken(ctx context.Context) (string, error)
+    RetrieveToken calls f(ctx). A nil function returns an Unauthenticated error.
+
 type SandboxUser string
     SandboxUser selects a logical runtime account, not an SDK-enforced
     filesystem authorization boundary.
@@ -2529,7 +2613,7 @@ type SessionListOptions struct {
 type SessionManager struct {
 	// Has unexported fields.
 }
-    SessionManager manages Preview Sessions and their Events.
+    SessionManager manages Sessions and their Events.
 
 func (m *SessionManager) AppendEvent(ctx context.Context, ref SessionRef, event EventInput) (EventInfo, error)
     AppendEvent appends one event without automatic retry. Cancellation does not
@@ -2618,7 +2702,7 @@ type SessionSpaceListOptions struct {
 type SessionSpaceManager struct {
 	// Has unexported fields.
 }
-    SessionSpaceManager manages Preview SessionSpace resources.
+    SessionSpaceManager manages SessionSpace resources.
 
 func (m *SessionSpaceManager) Create(ctx context.Context, opts CreateSessionSpaceOptions) (SessionSpaceInfo, error)
     Create creates one SessionSpace.
@@ -3045,9 +3129,9 @@ type ToolStorageMount struct {
 	ReadOnly *bool
 	// Source is the storage backend; nil preserves the service default.
 	Source *ToolStorageSource
-	// Volume mounts one existing Preview Volume. It is mutually exclusive with Source and VolumeTemplate.
+	// Volume mounts one existing Volume. It is mutually exclusive with Source and VolumeTemplate.
 	Volume *ToolVolumeRef
-	// VolumeTemplate derives or reuses a Preview Volume. It is mutually exclusive with Source and Volume.
+	// VolumeTemplate derives or reuses a Volume from a template. It is mutually exclusive with Source and Volume.
 	VolumeTemplate *ToolVolumeTemplateRef
 }
     ToolStorageMount declares one mount available to Sandboxes created from a
@@ -3111,7 +3195,7 @@ type ToolVolumeRef struct {
 	// Name is the account-local Volume name.
 	Name string
 }
-    ToolVolumeRef selects one existing Preview Volume by ID, name, or both.
+    ToolVolumeRef selects one existing Volume by ID, name, or both.
 
 type ToolVolumeTemplateRef struct {
 	// Name is the VolumeTemplate name.
@@ -3119,7 +3203,7 @@ type ToolVolumeTemplateRef struct {
 	// ReuseKey may be a literal or an unmodified ${metadata.<key>} expression.
 	ReuseKey string
 }
-    ToolVolumeTemplateRef derives or reuses a Volume from a Preview template.
+    ToolVolumeTemplateRef derives or reuses a Volume from a VolumeTemplate.
 
 type UnavailableMetric struct {
 	// Name identifies the failed query.
@@ -3332,7 +3416,8 @@ type VolumeListOptions struct {
 type VolumeManager struct {
 	// Has unexported fields.
 }
-    VolumeManager manages Preview Volumes for one Client identity and region.
+    VolumeManager manages Experimental standalone Volumes for one Client
+    identity and region.
 
 func (m *VolumeManager) Create(ctx context.Context, opts CreateVolumeOptions) (VolumeInfo, error)
     Create creates one standalone Volume without creating its backing storage.
@@ -3438,7 +3523,7 @@ type VolumeTag struct {
 type VolumeTemplateCFSStorage struct {
 	// FileSystemID identifies the existing CFS file system.
 	FileSystemID string
-	// PathPattern may contain ${reuse_key}.
+	// PathPattern must contain ${reuse_key} when creating a VolumeTemplate.
 	PathPattern string
 }
     VolumeTemplateCFSStorage identifies a CFS path pattern for derived Volumes.
@@ -3448,7 +3533,7 @@ type VolumeTemplateCOSStorage struct {
 	Endpoint string
 	// BucketName is the COS bucket name.
 	BucketName string
-	// BucketPathPattern may contain ${reuse_key}.
+	// BucketPathPattern must contain ${reuse_key} when creating a VolumeTemplate.
 	BucketPathPattern string
 }
     VolumeTemplateCOSStorage identifies a COS prefix pattern for derived
@@ -3510,8 +3595,8 @@ type VolumeTemplateListOptions struct {
 type VolumeTemplateManager struct {
 	// Has unexported fields.
 }
-    VolumeTemplateManager manages Preview templates for one Client identity and
-    region.
+    VolumeTemplateManager manages Experimental Volume templates for one Client
+    identity and region.
 
 func (m *VolumeTemplateManager) Create(ctx context.Context, opts CreateVolumeTemplateOptions) (VolumeTemplateInfo, error)
     Create creates one VolumeTemplate without creating backing storage.

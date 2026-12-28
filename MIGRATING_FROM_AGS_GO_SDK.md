@@ -12,8 +12,12 @@ production consumer.
 Sandbox journey and adds other reviewed AGR resources through `Client`. It is
 not a source-compatible release of `ags-go-sdk`.
 
-Migrate one application or component at a time. Do not mix handles, generated
-messages, credentials, or data-plane clients from the two modules.
+Migrate one application or component at a time. Do not link both `ags-go-sdk`
+and `agr-go-sdk` into the same Go binary: both register the upstream
+`tool/filesystem/filesystem.proto` and `tool/process/process.proto` protobuf
+descriptors in `protoregistry.GlobalFiles`, causing an init-time panic before
+any request runs. Do not mix handles, generated messages, credentials, or
+data-plane clients from the two modules.
 
 ## Module and package
 
@@ -40,7 +44,8 @@ shims.
 | `Create(ctx, toolName, options...)` | Pass `CreateOptions{Tool: ToolRef{Name: toolName}}`; choose `ToolRef{ID: id}` for an exact Tool ID. Options are fields on a value, not the old per-call option functions. |
 | `WithClient(*ags.Client)` or `common.CredentialIface` | Build an `agr.Client` with `WithCredential`, `WithTemporaryCredential`, or `WithCredentialProvider`. A generated Cloud client cannot be injected. |
 | `WithDataPlaneDomain("example.com")` for Sandbox | Use `WithSandboxDomain("ap-guangzhou.example.com")`: the new value includes the region and applies to Sandbox port hosts and managed runtime connections. `WithDataPlaneDomain` now configures **Deployment only**. |
-| `WithScheme("http")`, mutable `ConnectionConfig`, or `tool/*`.New with a supplied instance Token | There is no direct Token-only data-plane entry or HTTP-scheme switch. Managed connections use Cloud credentials to acquire access material and use HTTPS. A consumer requiring direct Token access cannot migrate this path unchanged. |
+| `tool/filesystem.New` / `tool/command.New` with an existing `envd` host and instance token | Use `agr.NewSandboxConnection(agr.SandboxConnectionOptions{Host, AccessToken/TokenProvider, HTTPClient})`. It runs `Files()` and `Commands()` directly over HTTPS without Cloud credentials, readiness probes, resume, or lifetime extension, and reuses the `HTTPClient` connection pool across token rotations. |
+| `WithScheme("http")`, custom arbitrary data-plane headers, or direct token-only `tool/code.New` | Intentionally unsupported. `NewSandboxConnection` always enforces HTTPS, disables redirects, and exposes only `Files()` and `Commands()`. Managed `Sandbox.Code()` remains available through `Client`. |
 | `sb.GetHost(port) string` | Handle `(string, error)`; invalid ports are rejected. |
 | `sb.Kill(ctx)` or package-level `Kill` | Use `sb.Delete(ctx)` or `client.Sandboxes().Delete(ctx, id)`. `Close()` releases local handles only. |
 | `sb.Files`, `sb.Commands`, `sb.Code` fields | Call `sb.Files()`, `sb.Commands()`, `sb.Code()`; do not retain services across a closed Sandbox. |
@@ -48,11 +53,17 @@ shims.
 | `RunCodeConfig.ContextId` | Use a managed `CodeContext` or an explicit `NewExternalCodeContextRef(id)`; the latter relies on server validation. |
 
 The old SDK allowed direct construction of Files, Commands, and Code clients
-from `connection.Config{Domain, AccessToken, Headers, Proxy, Scheme}`. The new
-SDK deliberately has no equivalent for arbitrary instance Tokens, custom
-data-plane headers, or a manually selected data-plane URL. `WithHTTPClient`
-can supply trusted HTTP transport settings, but it does not restore those
-public connection controls. Inventory such uses before changing imports.
+from `connection.Config{Domain, AccessToken, Headers, Proxy, Scheme}`. In AGR,
+consumers that already hold a runtime host and instance token (from AGS
+`AcquireSandboxInstanceToken` or an E2B gateway `envdAccessToken`) can migrate
+file and command operations to `agr.NewSandboxConnection` with a static
+`AccessToken` or per-request `TokenProvider` and a custom `HTTPClient` (for
+example an IPv4-only `tcp4` dialer that preserves Host, TLS SNI, and
+certificate verification). See the
+[direct connection cookbook](examples/cookbook/13_direct_connection/main.go).
+Plaintext `http://`, arbitrary custom data-plane headers, and direct token-only
+`Code` remain intentionally unsupported; inventory such uses before changing
+imports.
 
 ## Entry points
 
@@ -222,8 +233,9 @@ to retry.
 Before removing `ags-go-sdk` from a consumer:
 
 1. inventory direct instance-Token clients, custom schemes/headers/proxies,
-   and direct protobuf or Tencent Cloud model use; decide how each caller will
-   use the managed API before removing the old package;
+   and direct protobuf or Tencent Cloud model use; migrate direct file/command
+   token callers to `agr.NewSandboxConnection` and ensure no binary links both
+   `ags-go-sdk` and `agr-go-sdk` simultaneously;
 2. replace legacy imports, including deep `connection`, `constant`, `pb`,
    `sandbox/*`, and `tool/*` paths, then select a published AGR version;
 3. compile with the consumer's declared Go toolchain and run its deterministic

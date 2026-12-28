@@ -6,6 +6,49 @@ source-incompatible changes.
 
 ## Unreleased
 
+### Added
+
+- Direct HTTPS runtime access via `NewSandboxConnection`, `SandboxConnection`,
+  `SandboxConnectionOptions`, `SandboxTokenProvider`, and `SandboxTokenProviderFunc`
+  for already-running sandboxes with caller-supplied runtime host, static or rotating
+  instance token, and custom `*http.Client` (such as IPv4-only `tcp4` dialing with
+  preserved Host, TLS SNI, and certificate verification). Exposes `Files()` and
+  `Commands()` without Cloud API calls, readiness probes, resume, or lifetime
+  extension, and reuses the underlying HTTP connection pool across token rotations.
+- Cookbook example `examples/cookbook/13_direct_connection` and opt-in real Cloud
+  E2E journey `TestDirectSandboxConnectionCloudJourney` demonstrating IPv4-only
+  direct runtime access, 401 token rotation, and connection pool reuse.
+
+### Changed
+
+- Adopted single-track pre-1.0 versioning (`v0.x.y`) without `-preview.N` prereleases
+  or runtime preview toggles, consolidated the public Go API snapshot into
+  `contracts/public-api.txt`, and kept a `v1.0.0+` release graduation gate for
+  patch-backed `preview` capabilities.
+- Synchronized control-plane contracts to `ags-cli` `2c5ef02f`, promoting all 19
+  Registry Actions, 12 Session/SessionSpace/Event Actions, and `StorageMount`
+  Volume/VolumeTemplate fields to `stable` (50 stable Actions; 8 Experimental
+  Volume/VolumeTemplate Actions remain patch-backed), and aligned
+  `VolumeTemplates().Create` validation/GoDoc with the tightened `${reuse_key}`
+  requirement on `VolumeNamePattern`, `PathPattern`, and `BucketPathPattern`.
+- Propagated caller deadlines and non-cancellation context values (such as
+  `httptrace.ClientTrace`) across runtime generation operations, enforced
+  `RequestTimeout` on post-start `CommandHandle.Write`/`Signal` and
+  `Files.Watch` `IncludeEntry` `Stat` RPCs, and propagated parent watch
+  cancellation out of `IncludeEntry` enrichment requests.
+
+### Fixed
+
+- Checked non-2xx HTTP status before waiting on the multipart upload pipe in
+  `Files.Write` so early 401/403/5xx responses on streaming HTTP/2 or slow
+  HTTP/1.1 uploads return the accurate HTTP error instead of `Unavailable` or
+  `DeadlineExceeded`, and bounded `Files.Write` JSON response decoding.
+- Stripped wrapped provider error details when mapping `context.Canceled` and
+  `context.DeadlineExceeded` from `SandboxTokenProvider`, and attributed startup
+  timeouts accurately in `Files.Watch` and `PTY.Open`.
+- Skipped `.git` worktree files in `internal/cmd/verifyrepo` so `make verify` runs
+  cleanly inside linked Git worktrees.
+
 ## [v0.2.0-preview.1] - 2026-11-23
 
 Preview prerelease built on the `v0.1.0` stable surface, adding experimental

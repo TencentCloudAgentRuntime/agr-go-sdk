@@ -249,9 +249,13 @@ func TestVolumeTemplateInvalidInputsMakeNoNetworkCallsAndCopyInputs(t *testing.T
 		return nil, errors.New("network")
 	})}))
 	invalid := []CreateVolumeTemplateOptions{
-		{Name: "", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/${reuse_key}"}}},
-		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: "future", StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/${reuse_key}"}}},
-		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{COS: &VolumeTemplateCOSStorage{Endpoint: "e", BucketName: "b", BucketPathPattern: "p"}}},
+		{Name: "", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/${reuse_key}"}}, VolumeNamePattern: "vol-${reuse_key}"},
+		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: "future", StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/${reuse_key}"}}, VolumeNamePattern: "vol-${reuse_key}"},
+		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{COS: &VolumeTemplateCOSStorage{Endpoint: "e", BucketName: "b", BucketPathPattern: "p/${reuse_key}"}}, VolumeNamePattern: "vol-${reuse_key}"},
+		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/${reuse_key}"}}, VolumeNamePattern: ""},
+		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/${reuse_key}"}}, VolumeNamePattern: "static-name"},
+		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCFS, Storage: VolumeTemplateStorage{CFS: &VolumeTemplateCFSStorage{FileSystemID: "cfs", PathPattern: "/static/path"}}, VolumeNamePattern: "vol-${reuse_key}"},
+		{Name: "x", AccessMode: VolumeReadWriteMany, ReclaimPolicy: VolumeReclaimRetain, StorageType: VolumeStorageCOS, Storage: VolumeTemplateStorage{COS: &VolumeTemplateCOSStorage{Endpoint: "e", BucketName: "b", BucketPathPattern: "static/prefix"}}, VolumeNamePattern: "vol-${reuse_key}"},
 	}
 	for _, value := range invalid {
 		if _, err := client.VolumeTemplates().Create(context.Background(), value); err == nil {

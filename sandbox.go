@@ -4,12 +4,23 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/model"
 	internalruntime "github.com/TencentCloudAgentRuntime/agr-go-sdk/internal/runtime"
 )
+
+type dataPlaneProvider interface {
+	dataPlane(string) (dataPlane, error)
+}
 
 // runtimeDataPlane is a thin public-model adapter. Generation state, request
 // lifetime, stream pumps, and bounded queues are owned by internal/runtime.
@@ -66,12 +77,280 @@ func newSandbox(client *Client, id string, plane dataPlane) *Sandbox {
 		generation = adapter.generation()
 	}
 	s := &Sandbox{id: id, client: client, owner: internalruntime.NewOwner(generation)}
-	s.files = &Files{s}
-	s.commands = &Commands{s}
+	s.files = &Files{source: s}
+	s.commands = &Commands{source: s}
 	s.pty = &PTY{s}
 	s.code = &Code{sandbox: s}
 	s.metrics = &Metrics{s}
 	return s
+}
+
+// SandboxTokenProvider resolves the current instance access token for each
+// direct data-plane request. Implementations must support concurrent calls and
+// honor context cancellation. Callers own token caching and rotation; the SDK
+// never caches tokens returned by a provider.
+type SandboxTokenProvider interface {
+	// RetrieveToken returns the current instance access token for one request.
+	RetrieveToken(context.Context) (string, error)
+}
+
+// SandboxTokenProviderFunc adapts a function to SandboxTokenProvider.
+type SandboxTokenProviderFunc func(context.Context) (string, error)
+
+// RetrieveToken calls f(ctx). A nil function returns an Unauthenticated error.
+func (f SandboxTokenProviderFunc) RetrieveToken(ctx context.Context) (string, error) {
+	if f == nil {
+		return "", codeError(Unauthenticated, "SandboxTokenProvider", "TOKEN_PROVIDER_MISSING")
+	}
+	return f(ctx)
+}
+
+// SandboxConnectionOptions configures NewSandboxConnection for direct HTTPS
+// data-plane access to an already-running sandbox runtime without Cloud API
+// calls. Default formatting and marshaling redact access credentials.
+type SandboxConnectionOptions struct {
+	// Host is the required runtime endpoint host (hostname or host:port) without
+	// a URL scheme, credentials, path, query, or fragment. Requests always use HTTPS.
+	Host string
+	// AccessToken is a static instance access token such as an AGS instance token
+	// or an E2B gateway access token. Set exactly one of AccessToken or TokenProvider.
+	AccessToken string
+	// TokenProvider resolves an instance access token per request so callers can
+	// rotate tokens while reusing one SandboxConnection and its underlying HTTP
+	// connection pool. Set exactly one of AccessToken or TokenProvider.
+	TokenProvider SandboxTokenProvider
+	// HTTPClient supplies trusted HTTP configuration; nil uses SDK defaults. The
+	// SDK shallow-copies the client, disables redirects, clears Client.Timeout for
+	// streaming requests, and reuses the underlying Transport without taking
+	// ownership of caller-owned resources.
+	HTTPClient *http.Client
+	// RequestTimeout sets the per-request timeout for bounded data-plane calls
+	// (default 30 seconds). Negative values are invalid.
+	RequestTimeout time.Duration
+}
+
+// String deliberately omits access credentials.
+func (o SandboxConnectionOptions) String() string { return "SandboxConnectionOptions{REDACTED}" }
+
+// GoString returns a redacted Go-syntax representation.
+func (o SandboxConnectionOptions) GoString() string { return o.String() }
+
+// MarshalJSON prevents accidental disclosure by encoding only a redacted marker.
+func (o SandboxConnectionOptions) MarshalJSON() ([]byte, error) {
+	return []byte(`"SandboxConnectionOptions[REDACTED]"`), nil
+}
+
+// MarshalText prevents text-based serializers from receiving any credential field.
+func (o SandboxConnectionOptions) MarshalText() ([]byte, error) {
+	return []byte(o.String()), nil
+}
+
+// SandboxConnection provides direct HTTPS file and command access to an
+// already-running sandbox runtime using caller-supplied endpoint and token
+// material. Unlike Client.Sandboxes().Connect, it performs no Cloud API calls,
+// no readiness probe, no resume, and no lifetime extension.
+type SandboxConnection struct {
+	owner    *internalruntime.Owner
+	files    *Files
+	commands *Commands
+}
+
+// NewSandboxConnection constructs a direct data-plane connection without making
+// network or Cloud API calls. Close releases local stream handles without
+// modifying the remote sandbox or closing a caller-supplied HTTP transport.
+func NewSandboxConnection(opts SandboxConnectionOptions) (*SandboxConnection, error) {
+	baseURL, err := normalizeDirectRuntimeBaseURL(opts.Host)
+	if err != nil {
+		return nil, err
+	}
+	provider := opts.TokenProvider
+	if isNilTokenProvider(provider) {
+		provider = nil
+	}
+	hasStatic := opts.AccessToken != ""
+	hasProvider := provider != nil
+	if hasStatic && hasProvider {
+		return nil, codeError(InvalidArgument, "NewSandboxConnection", "TOKEN_SOURCE_CONFLICT")
+	}
+	if !hasStatic && !hasProvider {
+		return nil, codeError(InvalidArgument, "NewSandboxConnection", "TOKEN_REQUIRED")
+	}
+	if hasStatic && !validDirectToken(opts.AccessToken) {
+		return nil, codeError(InvalidArgument, "NewSandboxConnection", "TOKEN_INVALID")
+	}
+	if opts.RequestTimeout < 0 {
+		return nil, codeError(InvalidArgument, "NewSandboxConnection", "TIMEOUT_OUT_OF_RANGE")
+	}
+	timeout := opts.RequestTimeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	var tokenFn func(context.Context) (string, error)
+	if hasProvider {
+		tokenFn = provider.RetrieveToken
+	}
+	generation := internalruntime.NewDirectGeneration(internalruntime.DirectConfig{
+		BaseURL:        baseURL,
+		AccessToken:    opts.AccessToken,
+		TokenProvider:  tokenFn,
+		HTTPClient:     noRedirectClient(opts.HTTPClient),
+		RequestTimeout: timeout,
+	})
+	conn := &SandboxConnection{
+		owner: internalruntime.NewOwnerWithClosedReason(generation, "CONNECTION_CLOSED"),
+	}
+	conn.files = &Files{source: conn}
+	conn.commands = &Commands{source: conn}
+	return conn, nil
+}
+
+// Files returns the filesystem service bound to this direct connection.
+func (c *SandboxConnection) Files() *Files {
+	if c == nil || c.files == nil {
+		return &Files{source: c}
+	}
+	return c.files
+}
+
+// Commands returns the process service bound to this direct connection.
+func (c *SandboxConnection) Commands() *Commands {
+	if c == nil || c.commands == nil {
+		return &Commands{source: c}
+	}
+	return c.commands
+}
+
+// Close idempotently releases local stream handles owned by this connection
+// without modifying the remote sandbox or closing a caller-supplied HTTP transport.
+func (c *SandboxConnection) Close() error {
+	if c == nil || c.owner == nil {
+		return nil
+	}
+	if err := c.owner.Lock(context.Background()); err != nil {
+		return normalizeError("SandboxConnection.Close", err)
+	}
+	defer c.owner.Unlock()
+	return normalizeError("SandboxConnection.Close", c.owner.Close())
+}
+
+func (c *SandboxConnection) dataPlane(op string) (dataPlane, error) {
+	if c == nil || c.owner == nil {
+		return nil, codeError(Conflict, op, "CONNECTION_CLOSED")
+	}
+	generation, err := c.owner.Generation(op)
+	if err != nil {
+		return nil, normalizeError(op, err)
+	}
+	return &runtimeDataPlane{inner: generation}, nil
+}
+
+func normalizeDirectRuntimeBaseURL(raw string) (string, error) {
+	if raw == "" {
+		return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_REQUIRED")
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] <= 0x20 || raw[i] >= 0x7f {
+			return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+		}
+	}
+	if strings.ContainsAny(raw, "/\\?#@") {
+		return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+	}
+	var normalized string
+	if strings.HasPrefix(raw, "[") {
+		if strings.HasSuffix(raw, "]") {
+			literal := raw[1 : len(raw)-1]
+			addr, err := netip.ParseAddr(literal)
+			if err != nil || !addr.Is6() || addr.Zone() != "" {
+				return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+			}
+			normalized = "[" + addr.String() + "]"
+		} else {
+			host, port, err := net.SplitHostPort(raw)
+			if err != nil || !validDirectPort(port) {
+				return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+			}
+			addr, err := netip.ParseAddr(host)
+			if err != nil || !addr.Is6() || addr.Zone() != "" {
+				return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+			}
+			normalized = net.JoinHostPort(addr.String(), port)
+		}
+	} else if strings.Contains(raw, ":") {
+		host, port, err := net.SplitHostPort(raw)
+		if err != nil || !validDirectPort(port) {
+			return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+		}
+		normHost, ok := normalizeDirectHostPart(host)
+		if !ok {
+			return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+		}
+		normalized = net.JoinHostPort(normHost, port)
+	} else {
+		normHost, ok := normalizeDirectHostPart(raw)
+		if !ok {
+			return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+		}
+		normalized = normHost
+	}
+	baseURL := "https://" + normalized
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host != normalized || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", codeError(InvalidArgument, "NewSandboxConnection", "HOST_INVALID")
+	}
+	return baseURL, nil
+}
+
+func normalizeDirectHostPart(host string) (string, bool) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Is4() && addr.Zone() == "" {
+			return addr.String(), true
+		}
+		return "", false
+	}
+	lower := strings.ToLower(host)
+	if !validDataPlaneDomain(lower) {
+		return "", false
+	}
+	return lower, true
+}
+
+func validDirectPort(port string) bool {
+	if len(port) == 0 || len(port) > 5 || port[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	value, err := strconv.Atoi(port)
+	return err == nil && value >= 1 && value <= 65535
+}
+
+func validDirectToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] <= 0x20 || token[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isNilTokenProvider(provider SandboxTokenProvider) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Ptr, reflect.Func, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan:
+		return value.IsNil()
+	default:
+		return false
+	}
 }
 
 // ID returns the immutable remote identity.
@@ -242,9 +521,16 @@ func (s *Sandbox) Close() error {
 
 func (s *Sandbox) isClosed() bool { return s.owner.IsClosed() }
 
-// Files operates on the current data-plane generation; filesystem enforcement belongs to the
-// runtime.
-type Files struct{ sandbox *Sandbox }
+// Files operates on the current data-plane generation or direct connection;
+// filesystem enforcement belongs to the runtime.
+type Files struct{ source dataPlaneProvider }
+
+func (f *Files) dataPlane(op string) (dataPlane, error) {
+	if f == nil || f.source == nil {
+		return nil, codeError(Conflict, op, "CONNECTION_CLOSED")
+	}
+	return f.source.dataPlane(op)
+}
 
 // Read opens a streamed response for a nonempty path. Close the returned reader even after a
 // partial read; its context and sandbox generation govern its lifetime.
@@ -255,7 +541,7 @@ func (f *Files) Read(ctx context.Context, path string, opts ReadOptions) (io.Rea
 	if err := validateUser(opts.User, "Files.Read"); err != nil {
 		return nil, err
 	}
-	p, e := f.sandbox.dataPlane("Files.Read")
+	p, e := f.dataPlane("Files.Read")
 	if e != nil {
 		return nil, e
 	}
@@ -304,7 +590,7 @@ func (f *Files) Write(ctx context.Context, path string, body io.Reader, opts Wri
 	if err := validateUser(opts.User, "Files.Write"); err != nil {
 		return FileInfo{}, err
 	}
-	p, e := f.sandbox.dataPlane("Files.Write")
+	p, e := f.dataPlane("Files.Write")
 	if e != nil {
 		return FileInfo{}, e
 	}
@@ -326,7 +612,7 @@ func (f *Files) List(ctx context.Context, path string, opts FileListOptions) ([]
 	if opts.Depth == 0 {
 		opts.Depth = 1
 	}
-	p, e := f.sandbox.dataPlane("Files.List")
+	p, e := f.dataPlane("Files.List")
 	if e != nil {
 		return nil, e
 	}
@@ -346,7 +632,7 @@ func (f *Files) Watch(ctx context.Context, path string, opts WatchOptions) (*Wat
 	if err := validateUser(opts.User, "Files.Watch"); err != nil {
 		return nil, err
 	}
-	p, e := f.sandbox.dataPlane("Files.Watch")
+	p, e := f.dataPlane("Files.Watch")
 	if e != nil {
 		return nil, e
 	}
@@ -374,7 +660,14 @@ func (h *WatchHandle) Err() error { return h.inner.Err() }
 func (h *WatchHandle) Close() error { return h.inner.Close() }
 
 // Commands executes runtime processes without automatic replay of command side effects.
-type Commands struct{ sandbox *Sandbox }
+type Commands struct{ source dataPlaneProvider }
+
+func (c *Commands) dataPlane(op string) (dataPlane, error) {
+	if c == nil || c.source == nil {
+		return nil, codeError(Conflict, op, "CONNECTION_CLOSED")
+	}
+	return c.source.dataPlane(op)
+}
 
 // Run executes one required runtime command and returns bounded stdout/stderr plus exit code.
 // Nonzero process exit is data, not a transport error. There is no automatic command replay;
@@ -389,7 +682,7 @@ func (c *Commands) Run(ctx context.Context, command string, opts CommandOptions)
 	if err := validateUser(opts.User, "Commands.Run"); err != nil {
 		return CommandResult{}, err
 	}
-	p, e := c.sandbox.dataPlane("Commands.Run")
+	p, e := c.dataPlane("Commands.Run")
 	if e != nil {
 		return CommandResult{}, e
 	}

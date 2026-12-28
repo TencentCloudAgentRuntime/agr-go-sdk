@@ -34,27 +34,25 @@ type WatchHandle[E any] struct {
 	once          sync.Once
 	paused        atomic.Bool
 	release       func()
+	closeErr      func(string) error
 	mapper        WatchMapper[E]
 }
 
 func StartWatch[E any](g *Generation, ctx context.Context, root string, options model.WatchOptions, mapper WatchMapper[E]) (out *WatchHandle[E], err error) {
 	streamCtx, cancel, started := g.requestOperation(ctx)
 	defer func() {
-		if err != nil {
-			if cause := context.Cause(g.lifetime); cause != nil {
-				err = cause
-			}
-			err = normalize("Files.Watch", err)
+		if out == nil {
+			err = operationError(streamCtx, "Files.Watch", err)
+			cancel()
 		}
 	}()
 	stream, err := g.wire.StartWatch(streamCtx, root, options.Recursive, options.IncludeEntry, options.User)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
+	stream.SetStatTimeout(g.timeout)
 	random := make([]byte, 16)
 	if _, err = rand.Read(random); err != nil {
-		cancel()
 		_ = stream.Close()
 		return nil, err
 	}
@@ -62,7 +60,7 @@ func StartWatch[E any](g *Generation, ctx context.Context, root string, options 
 	if buffer == 0 {
 		buffer = defaultWatchBuffer
 	}
-	handle := &WatchHandle[E]{ctx: streamCtx, cancel: cancel, stream: stream, root: root, watchID: hex.EncodeToString(random), events: make(chan E, buffer), mapper: mapper}
+	handle := &WatchHandle[E]{ctx: streamCtx, cancel: cancel, stream: stream, root: root, watchID: hex.EncodeToString(random), events: make(chan E, buffer), closeErr: g.closedError, mapper: mapper}
 	handle.release = func() { g.unregister(handle) }
 	if err = g.register(handle); err != nil {
 		_ = handle.invalidate()
@@ -73,19 +71,29 @@ func StartWatch[E any](g *Generation, ctx context.Context, root string, options 
 	return handle, nil
 }
 
+func (h *WatchHandle[E]) terminalError(err error) error {
+	if h.paused.Load() {
+		if h.closeErr != nil {
+			return h.closeErr("Files.Watch")
+		}
+		return failure(model.InstancePaused, "Files.Watch", "INSTANCE_PAUSED")
+	}
+	return operationError(h.ctx, "Files.Watch", err)
+}
+
 func (h *WatchHandle[E]) pump() {
 	defer close(h.events)
 	for {
 		event, err := h.stream.Recv(h.ctx)
 		if err != nil {
 			if err != io.EOF {
-				if h.paused.Load() {
-					err = failure(model.InstancePaused, "Files.Watch", "INSTANCE_PAUSED")
-				} else {
-					err = operationError(h.ctx, "Files.Watch", err)
-				}
-				h.setError(err)
+				h.setError(h.terminalError(err))
 			}
+			_ = h.closeStream(false)
+			return
+		}
+		if h.paused.Load() || h.ctx.Err() != nil {
+			h.setError(h.terminalError(h.ctx.Err()))
 			_ = h.closeStream(false)
 			return
 		}

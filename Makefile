@@ -2,7 +2,7 @@ BUF ?= buf
 GO ?= go
 GITLEAKS ?= $(shell $(GO) env GOPATH)/bin/gitleaks
 CLI_DIR ?= ../ags-cli
-CLI_REVISION ?= c8ca7d347f667266b44419c62272dcf31fb2febe
+CLI_REVISION ?= 2c5ef02f41a6dc4ad80fad501d5c0603e64d4a75
 CONTRACT_CHANNEL ?= all
 VERSION ?=
 
@@ -11,7 +11,7 @@ PROTOC_GEN_GO_VERSION := v1.36.11
 PROTOC_GEN_CONNECT_GO_VERSION := v1.18.1
 GITLEAKS_VERSION := v8.30.0
 
-.PHONY: all tools generate gen test test-race vet fmt-check sync-control-contract check-control-contract verify-contracts verify-release-channel verify-docs verify-api verify-generate verify-consumers verify-e2e-compile verify-secrets verify test-e2e
+.PHONY: all tools generate gen test test-race vet fmt-check sync-control-contract check-control-contract verify-contracts verify-release verify-release-channel verify-docs verify-api verify-generate verify-consumers verify-e2e-compile verify-secrets verify test-e2e
 
 all: verify
 
@@ -39,7 +39,7 @@ fmt-check:
 verify-contracts:
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/controlcontract verify
 	GOTOOLCHAIN=local $(GO) test ./internal/cmd/controlcontract
-	GOTOOLCHAIN=local $(GO) test . -run 'Test(ControlPlaneActionRegistryMatchesContract|OfficialControlPlaneCallsStayInsideActionContract|MetricsRegistryMatchesContract|ErrorCodesMatchContract|ProtoHashesMatchContract)'
+	GOTOOLCHAIN=local $(GO) test . -run 'Test(ControlPlaneActionRegistryMatchesContract|OfficialControlPlaneCallsStayInsideActionContract|CommonControlPlaneCallsStayInsideActionContract|MetricsRegistryMatchesContract|ErrorCodesMatchContract|ProtoHashesMatchContract)'
 
 sync-control-contract:
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/controlcontract sync --cli-dir "$(CLI_DIR)" --revision "$(CLI_REVISION)" --channel "$(CONTRACT_CHANNEL)"
@@ -47,10 +47,12 @@ sync-control-contract:
 check-control-contract:
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/controlcontract sync --cli-dir "$(CLI_DIR)" --revision "$(CLI_REVISION)" --channel "$(CONTRACT_CHANNEL)" --check
 
+verify-release: verify-release-channel
+
 verify-release-channel:
-	@test -n "$(VERSION)" || { echo "VERSION is required, for example v0.2.0 or v0.3.0-preview.1"; exit 2; }
+	@test -n "$(VERSION)" || { echo "VERSION is required, for example v0.2.0 or v1.0.0"; exit 2; }
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/controlcontract release-check --version "$(VERSION)"
-	@case "$(VERSION)" in *-preview.*) channel=preview ;; *) channel=stable ;; esac; API_CHANNEL="$$channel" GO="$(GO)" bash scripts/verify-api.sh
+	GO="$(GO)" bash scripts/verify-api.sh
 
 verify-docs:
 	GOTOOLCHAIN=local $(GO) run ./internal/cmd/verifyrepo

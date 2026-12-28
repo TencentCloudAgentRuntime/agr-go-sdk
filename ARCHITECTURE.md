@@ -20,12 +20,16 @@ Client
   |-- PreCacheImageManager -> PreCacheImageInfo
   |-- DeploymentManager -> DeploymentInfo
   |                       `-> DeploymentConnection -> HTTP / SSE / WebSocket
-  |-- VolumeManager -> VolumeInfo
-  |-- VolumeTemplateManager -> VolumeTemplateInfo
+  |-- VolumeManager -> VolumeInfo                  (Experimental)
+  |-- VolumeTemplateManager -> VolumeTemplateInfo  (Experimental)
   |-- SessionSpaceManager -> SessionSpaceInfo
   |-- SessionManager -> SessionInfo / EventInfo
   `-- RegistryManager -> RegistryInfo
                          `-- RegistryRecordManager -> Record / Version / AuditLog
+
+SandboxConnection (direct HTTPS runtime access without Client)
+  |-- Files
+  `-- Commands
 ```
 
 `Client` binds one Tencent Cloud identity, region, endpoints, and request policy.
@@ -33,24 +37,30 @@ Create and Connect return the canonical `*agr.Sandbox`. The `sandbox` package is
 small environment-backed convenience layer over the same Client and Sandbox types;
 it does not contain another implementation.
 
+`NewSandboxConnection` provides a direct HTTPS data-plane handle (`*agr.SandboxConnection`)
+for callers that already hold a runtime host and instance access token (or a per-request
+`SandboxTokenProvider`). It shares the same `Files` and `Commands` facades and
+`internal/runtime` generation ownership as `Sandbox`, performs no Cloud API calls or probes,
+and reuses the caller's `http.Transport` connection pool across token rotations.
+
 Tool and pre-cache managers are account-level, control-plane-only services. Their returned
 descriptions, mutation receipts, and task status are immutable SDK-owned values rather than
 connected handles: they have no local generation and no `Close`. A mutation never triggers an
 implicit Describe, and deleting a Tool never cascades to Sandboxes.
 
-Preview Volume and VolumeTemplate managers are also account-level, control-plane-only services.
+Experimental Volume and VolumeTemplate managers are also account-level, control-plane-only services.
 They return immutable SDK-owned values. A Tool mount selects exactly one of a direct storage
 source, an existing Volume reference, or a VolumeTemplate reference. Deleting a Sandbox or Tool
 does not imply deletion of standalone storage; template reclaim policy is server-owned and callers
 still explicitly clean retained derived Volumes.
 
-Preview SessionSpace and Session managers are account-level, control-plane-only services. A
+SessionSpace and Session managers are account-level, control-plane-only services. A
 Session has an explicit Space, User, and Session identity; no component is inferred globally.
 State and Event JSON are SDK-owned bounded values. Sessions have no Sandbox generation,
 CodeContext lifetime, Deployment affinity, or local `Close` operation. Remote cleanup is always
 explicit and ordered Session before SessionSpace.
 
-The Preview Registry manager is an account-level control-plane service. A Record manager binds
+The Registry manager is an account-level control-plane service. A Record manager binds
 one explicit Registry ID, and Version selection is explicit and mutually exclusive by Version ID
 or label. Descriptor, source-configuration, preview, and audit JSON are bounded SDK-owned values.
 Remote `Preview` is read-only; `Sync` is a caller-requested mutation and neither operation is
@@ -89,7 +99,7 @@ agr / sandbox (public facades)
 - `internal/controlplane` owns Cloud clients, signing integration, typed Action mapping,
   lifecycle polling, Metrics requests, instance-token acquisition, and construction
   of a fresh runtime generation.
-- Preview Volume, Session, and Registry Actions use the official Tencent Cloud `common.CommonClient` only through a
+- Session, Registry, and Experimental Volume Actions use the official Tencent Cloud `common.CommonClient` only through a
   compile-time internal allowlist because the pinned generated AGS models do not contain them.
   Existing typed Actions never fall back to this path after failure, and no raw call is public.
 - `internal/runtime` owns generation validity, request lifetimes, handles, stream
@@ -154,10 +164,10 @@ The allowlist and generated control-plane snapshots are provenance, not a second
 v2 manifests record their pinned CLI revision and source channel, effective-contract hashes, and
 each Action's resource, maturity, route, request/response types, and referenced object closure.
 Stable reads the base API directly. Preview delegates patch composition to the CLI, filters out
-unselected patched fields, and must remain a structural superset of stable. Preview is delivered
-through semantic-version prereleases; it is not selected at runtime or with Go build tags.
-Stable and preview public Go API snapshots are stored separately. The reviewed registry selects
-which snapshot represents the current source, while release checks select one from the tag.
+unselected patched fields, and must remain a structural superset of stable. Pre-1.0 releases use
+a single version track (`v0.x.y`) verified against one public Go API snapshot
+(`contracts/public-api.txt`); experimental patch-backed capabilities are not gated by runtime
+switches or Go build tags and must be promoted to `stable` before a `v1.0.0` release.
 
 ## Verification
 

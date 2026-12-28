@@ -571,7 +571,7 @@ type registryControlPlane interface {
 	DownloadRegistrySkillPackage(context.Context, string, string, *RegistryVersionSelector, io.Writer, int64) (RegistrySkillPackageDownloadResult, error)
 }
 
-// RegistryManager manages Preview Registry resources.
+// RegistryManager manages Registry resources.
 type RegistryManager struct{ client *Client }
 
 // RegistryRecordManager manages Records bound to exactly one Registry.

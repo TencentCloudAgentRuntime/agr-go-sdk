@@ -21,7 +21,11 @@ type PTYConfig struct {
 // StartPTY waits for the process start barrier before returning the local stream.
 func (c *Client) StartPTY(ctx context.Context, config PTYConfig, user string) (*ProcessStream, error) {
 	requestConfig := ProcessConfig{Command: config.Command, Args: config.Args, Env: config.Env, CWD: config.CWD, pty: &config.Size}
-	stream, err := c.process.Start(ctx, request(c, &process.StartRequest{Process: processConfig(requestConfig), Pty: pty(requestConfig.pty)}, user))
+	req, err := request(ctx, c, &process.StartRequest{Process: processConfig(requestConfig), Pty: pty(requestConfig.pty)}, user)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := c.process.Start(ctx, req)
 	if err != nil {
 		return nil, wrapWireError(err)
 	}
@@ -33,13 +37,21 @@ func (c *Client) StartPTY(ctx context.Context, config PTYConfig, user string) (*
 // SendPTYInput writes terminal bytes to the generation-bound PID.
 func (c *Client) SendPTYInput(ctx context.Context, pid uint32, data []byte, user string) error {
 	input := &process.ProcessInput{Input: &process.ProcessInput_Pty{Pty: data}}
-	_, err := c.process.SendInput(ctx, request(c, &process.SendInputRequest{Process: selector(pid), Input: input}, user))
+	req, err := request(ctx, c, &process.SendInputRequest{Process: selector(pid), Input: input}, user)
+	if err != nil {
+		return err
+	}
+	_, err = c.process.SendInput(ctx, req)
 	return wrapWireError(err)
 }
 
 // ResizePTY updates terminal geometry for the generation-bound PID.
 func (c *Client) ResizePTY(ctx context.Context, pid uint32, size PTYSize, user string) error {
-	_, err := c.process.Update(ctx, request(c, &process.UpdateRequest{Process: selector(pid), Pty: pty(&size)}, user))
+	req, err := request(ctx, c, &process.UpdateRequest{Process: selector(pid), Pty: pty(&size)}, user)
+	if err != nil {
+		return err
+	}
+	_, err = c.process.Update(ctx, req)
 	return wrapWireError(err)
 }
 
