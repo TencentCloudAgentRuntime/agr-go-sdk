@@ -38,6 +38,7 @@ type CommandHandle[E, R, S any] struct {
 	mu                               sync.Mutex
 	writeGate                        gate
 	done                             chan struct{}
+	doneOnce                         sync.Once
 	terminal                         bool
 	result                           model.CommandResult
 	failure                          error
@@ -188,11 +189,15 @@ func (h *CommandHandle[E, R, S]) notify() {
 	}
 }
 
-func (h *CommandHandle[E, R, S]) finish(exit *model.ExitStatus, err error) {
+func (h *CommandHandle[E, R, S]) closeDone() {
+	h.doneOnce.Do(func() { close(h.done) })
+}
+
+func (h *CommandHandle[E, R, S]) commitTerminal(exit *model.ExitStatus, err error) bool {
 	h.mu.Lock()
 	if h.terminal {
 		h.mu.Unlock()
-		return
+		return false
 	}
 	h.terminal, h.failure, h.exit = true, h.mapError(err), exit
 	if err == nil && exit != nil {
@@ -200,10 +205,16 @@ func (h *CommandHandle[E, R, S]) finish(exit *model.ExitStatus, err error) {
 	} else {
 		h.queue, h.queueBytes, h.queuedBytes = nil, nil, 0
 	}
-	close(h.done)
 	h.mu.Unlock()
 	h.notify()
-	h.transport.close()
+	return true
+}
+
+func (h *CommandHandle[E, R, S]) finish(exit *model.ExitStatus, err error) {
+	if h.commitTerminal(exit, err) {
+		h.closeDone()
+		h.transport.close()
+	}
 }
 
 func (h *CommandHandle[E, R, S]) pump() {
@@ -214,7 +225,14 @@ func (h *CommandHandle[E, R, S]) pump() {
 			return
 		}
 		if event.Exit != nil {
-			h.finish(event.Exit, nil)
+			if h.commitTerminal(event.Exit, nil) {
+				if drainer, ok := h.transport.(interface{ drainAndClose() }); ok {
+					drainer.drainAndClose()
+				} else {
+					h.transport.close()
+				}
+				h.closeDone()
+			}
 			return
 		}
 		if len(event.Data) > 0 && !h.output(event.Kind, event.Data) {
@@ -366,7 +384,14 @@ func (h *CommandHandle[E, R, S]) Signal(ctx context.Context, signal S) error {
 
 func (h *CommandHandle[E, R, S]) Err() error { h.mu.Lock(); defer h.mu.Unlock(); return h.failure }
 func (h *CommandHandle[E, R, S]) Close() error {
-	h.finish(nil, failure(model.Canceled, "Command.Close", "COMMAND_HANDLE_CLOSED"))
+	if h.commitTerminal(nil, failure(model.Canceled, "Command.Close", "COMMAND_HANDLE_CLOSED")) {
+		h.closeDone()
+		h.transport.close()
+	} else if canceler, ok := h.transport.(interface{ cancelDrain() }); ok {
+		// Exit state is already committed; stop any remaining tail-frame drain
+		// without closing the stream concurrently with pump().
+		canceler.cancelDrain()
+	}
 	h.stopOnce.Do(func() { close(h.deliveryStop) })
 	return nil
 }
@@ -396,6 +421,25 @@ func (t *nativeCommandTransport) close() {
 		}
 	})
 }
+func (t *nativeCommandTransport) cancelDrain() {
+	t.finish()
+}
+func (t *nativeCommandTransport) drainAndClose() {
+	t.once.Do(func() {
+		if t.stream != nil {
+			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
+			// connections return cleanly to the idle pool, bounded so a peer that
+			// keeps the stream open after ProcessEnd cannot hang delivery.
+			drainTimer := time.AfterFunc(100*time.Millisecond, t.finish)
+			_, _ = t.stream.Recv()
+			drainTimer.Stop()
+			t.finish()
+			_ = t.stream.Close()
+			return
+		}
+		t.finish()
+	})
+}
 func (t *nativeCommandTransport) receive() (model.CommandEvent, error) {
 	for {
 		event, err := t.stream.Recv()
@@ -416,12 +460,6 @@ func (t *nativeCommandTransport) receive() (model.CommandEvent, error) {
 		case dataplane.ProcessPTY:
 			return model.CommandEvent{}, failure(model.Protocol, "Command.events", "COMMAND_OUTPUT_INVALID")
 		case dataplane.ProcessEnd:
-			// Drain the trailing Connect end-stream frame so HTTP/1.1 keep-alive
-			// connections return cleanly to the idle pool, bounded so a peer that
-			// keeps the stream open after ProcessEnd cannot hang delivery.
-			drainTimer := time.AfterFunc(100*time.Millisecond, t.finish)
-			_, _ = t.stream.Recv()
-			drainTimer.Stop()
 			reason := "UNKNOWN"
 			if event.Exit.Exited {
 				reason = "EXITED"
@@ -434,12 +472,25 @@ func (t *nativeCommandTransport) receive() (model.CommandEvent, error) {
 }
 
 func (t *nativeCommandTransport) controlContext(ctx context.Context) (context.Context, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	child, cancel := context.WithCancelCause(ctx)
 	stop := context.AfterFunc(t.ctx, func() { cancel(context.Cause(t.ctx)) })
 	if cause := context.Cause(t.ctx); cause != nil {
 		cancel(cause)
 	}
-	return child, func() { stop(); cancel(context.Canceled) }
+	var timer *time.Timer
+	if t.generation != nil && t.generation.timeout > 0 {
+		timer = time.AfterFunc(t.generation.timeout, func() { cancel(context.DeadlineExceeded) })
+	}
+	return child, func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		stop()
+		cancel(context.Canceled)
+	}
 }
 func (t *nativeCommandTransport) input(ctx context.Context, data []byte) (err error) {
 	ctx, finish := t.controlContext(ctx)

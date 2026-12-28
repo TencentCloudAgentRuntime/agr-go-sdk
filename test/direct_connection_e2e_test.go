@@ -218,6 +218,12 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		t.Fatalf("direct Commands.List: %v", err)
 	}
 
+	phase1Dials := dials.Load()
+	phase1Reused := reusedCount.Load()
+	if phase1Reused == 0 {
+		t.Fatalf("phase 1 (pre-rotation) expected connection reuse, got dials=%d reused=%d", phase1Dials, phase1Reused)
+	}
+
 	// Inject an invalid synthetic token to verify real gateway 401 -> Unauthenticated (non-retryable, redacted).
 	bogusToken := "invalid-e2e-probe-token"
 	currentToken.Store(bogusToken)
@@ -243,11 +249,19 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		t.Fatalf("Commands.Run after token rotation = %+v, %v", res, err)
 	}
 
+	phase2Dials := dials.Load() - phase1Dials
+	phase2Reused := reusedCount.Load() - phase1Reused
+	if phase2Reused == 0 {
+		t.Fatalf("phase 2 (post-401 rotation) expected connection reuse, got dialDelta=%d reusedDelta=%d", phase2Dials, phase2Reused)
+	}
+
 	// Close the first SandboxConnection and verify a second static-token connection sharing
 	// the same HTTPClient continues working cleanly.
 	if err := direct.Close(); err != nil {
 		t.Fatalf("direct.Close: %v", err)
 	}
+	beforePhase3Dials := dials.Load()
+	beforePhase3Reused := reusedCount.Load()
 	second, err := agr.NewSandboxConnection(agr.SandboxConnectionOptions{
 		Host:        envdHost,
 		AccessToken: token2,
@@ -261,6 +275,12 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		t.Fatalf("second connection Files.Remove: %v", err)
 	}
 
+	phase3Dials := dials.Load() - beforePhase3Dials
+	phase3Reused := reusedCount.Load() - beforePhase3Reused
+	if phase3Reused == 0 {
+		t.Fatalf("phase 3 (post-Close shared transport) expected connection reuse, got dialDelta=%d reusedDelta=%d", phase3Dials, phase3Reused)
+	}
+
 	if dials.Load() == 0 {
 		t.Fatal("custom tcp4 dialer was not invoked")
 	}
@@ -271,8 +291,6 @@ func TestDirectSandboxConnectionCloudJourney(t *testing.T) {
 		}
 	}
 	dialMu.Unlock()
-	if reusedCount.Load() == 0 {
-		t.Fatalf("expected pooled connection reuse across direct calls, got reusedCount=0 (dials=%d)", dials.Load())
-	}
-	t.Logf("direct cloud E2E completed: dials=%d reused=%d", dials.Load(), reusedCount.Load())
+	t.Logf("direct cloud E2E completed: total(dials=%d reused=%d) phase1(%d/%d) phase2(%d/%d) phase3(%d/%d)",
+		dials.Load(), reusedCount.Load(), phase1Dials, phase1Reused, phase2Dials, phase2Reused, phase3Dials, phase3Reused)
 }

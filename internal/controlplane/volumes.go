@@ -257,7 +257,7 @@ type createVolumeTemplateWireRequest struct {
 	ReclaimPolicy     string                `json:"ReclaimPolicy"`
 	StorageType       string                `json:"StorageType"`
 	StorageSpec       volumeStorageSpecWire `json:"StorageSpec"`
-	VolumeNamePattern string                `json:"VolumeNamePattern,omitempty"`
+	VolumeNamePattern string                `json:"VolumeNamePattern"`
 	DefaultCapacity   string                `json:"DefaultCapacity,omitempty"`
 	StorageRoleARN    string                `json:"StorageRoleArn,omitempty"`
 	Tags              []VolumeTag           `json:"Tags,omitempty"`

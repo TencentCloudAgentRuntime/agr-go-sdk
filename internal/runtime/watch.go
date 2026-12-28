@@ -50,6 +50,7 @@ func StartWatch[E any](g *Generation, ctx context.Context, root string, options 
 	if err != nil {
 		return nil, err
 	}
+	stream.SetStatTimeout(g.timeout)
 	random := make([]byte, 16)
 	if _, err = rand.Read(random); err != nil {
 		_ = stream.Close()

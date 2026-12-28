@@ -28,12 +28,16 @@ source-incompatible changes.
 - Synchronized control-plane contracts to `ags-cli` `2c5ef02f`, promoting all 19
   Registry Actions, 12 Session/SessionSpace/Event Actions, and `StorageMount`
   Volume/VolumeTemplate fields to `stable` (50 stable Actions; 8 Experimental
-  Volume/VolumeTemplate Actions remain patch-backed).
+  Volume/VolumeTemplate Actions remain patch-backed), and aligned
+  `VolumeTemplates().Create` validation/GoDoc with the tightened `${reuse_key}`
+  requirement on `VolumeNamePattern`, `PathPattern`, and `BucketPathPattern`.
 - Propagated caller deadlines and non-cancellation context values (such as
-  `httptrace.ClientTrace`) across runtime generation operations, and added
-  byte- and time-bounded draining for non-2xx HTTP/Connect responses, `Files.Write`
-  responses, and completed `Commands.Run`/`Start`/`Connect` streams so HTTP/1.1
-  and HTTP/2 keep-alive connections return cleanly to the idle pool.
+  `httptrace.ClientTrace`) across runtime generation operations, enforced
+  `RequestTimeout` on post-start `CommandHandle.Write`/`Signal` and
+  `Files.Watch` `IncludeEntry` `Stat` RPCs, and added byte- and time-bounded
+  reading/draining for non-2xx HTTP/Connect responses, `Files.Write` responses,
+  and completed `Commands.Run`/`Start`/`Connect` streams so HTTP/1.1 and HTTP/2
+  keep-alive connections return cleanly to the idle pool.
 
 ### Fixed
 

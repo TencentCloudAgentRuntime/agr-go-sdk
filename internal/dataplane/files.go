@@ -203,7 +203,7 @@ func drainResponseBody(body io.ReadCloser) {
 		_ = bounded.drainAndClose()
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, drainBodyLimit))
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, drainBodyLimit+1))
 	_ = body.Close()
 }
 

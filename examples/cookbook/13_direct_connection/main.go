@@ -63,14 +63,15 @@ func run() (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	info, err := conn.Files().Write(ctx, "/tmp/direct-demo.txt", strings.NewReader("hello direct runtime"), agr.WriteOptions{})
+	demoPath := fmt.Sprintf("/tmp/agr-direct-demo-%d.txt", time.Now().UnixNano())
+	info, err := conn.Files().Write(ctx, demoPath, strings.NewReader("hello direct runtime"), agr.WriteOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
-		_ = conn.Files().Remove(cleanup, info.Path, agr.RemoveOptions{})
+		err = errors.Join(err, conn.Files().Remove(cleanup, info.Path, agr.RemoveOptions{}))
 	}()
 
 	text, err := conn.Files().ReadText(ctx, info.Path, agr.ReadOptions{}, 1024)

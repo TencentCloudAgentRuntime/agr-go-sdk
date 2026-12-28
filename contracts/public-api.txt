@@ -660,7 +660,7 @@ type CreateVolumeTemplateOptions struct {
 	StorageType VolumeStorageType
 	// Storage identifies one backing location pattern.
 	Storage VolumeTemplateStorage
-	// VolumeNamePattern may contain ${reuse_key}.
+	// VolumeNamePattern is required and must contain ${reuse_key}.
 	VolumeNamePattern string
 	// DefaultCapacity is a service-defined capacity value.
 	DefaultCapacity string
@@ -3523,7 +3523,7 @@ type VolumeTag struct {
 type VolumeTemplateCFSStorage struct {
 	// FileSystemID identifies the existing CFS file system.
 	FileSystemID string
-	// PathPattern may contain ${reuse_key}.
+	// PathPattern must contain ${reuse_key} when creating a VolumeTemplate.
 	PathPattern string
 }
     VolumeTemplateCFSStorage identifies a CFS path pattern for derived Volumes.
@@ -3533,7 +3533,7 @@ type VolumeTemplateCOSStorage struct {
 	Endpoint string
 	// BucketName is the COS bucket name.
 	BucketName string
-	// BucketPathPattern may contain ${reuse_key}.
+	// BucketPathPattern must contain ${reuse_key} when creating a VolumeTemplate.
 	BucketPathPattern string
 }
     VolumeTemplateCOSStorage identifies a COS prefix pattern for derived
