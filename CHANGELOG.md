@@ -6,6 +6,13 @@ source-incompatible changes.
 
 ## Unreleased
 
+## [v0.2.0] - 2026-12-28
+
+Single-track pre-1.0 release adding direct HTTPS runtime access
+(`NewSandboxConnection`), promoting SessionSpace/Session/Events, Registry/Skill
+packages, and `StorageMount` Volume/VolumeTemplate fields to `stable`, and
+retaining 8 Experimental Volume/VolumeTemplate control-plane Actions.
+
 ### Added
 
 - Direct HTTPS runtime access via `NewSandboxConnection`, `SandboxConnection`,
@@ -36,6 +43,7 @@ source-incompatible changes.
   `RequestTimeout` on post-start `CommandHandle.Write`/`Signal` and
   `Files.Watch` `IncludeEntry` `Stat` RPCs, and propagated parent watch
   cancellation out of `IncludeEntry` enrichment requests.
+- Updated repository `LICENSE` attribution text.
 
 ### Fixed
 
